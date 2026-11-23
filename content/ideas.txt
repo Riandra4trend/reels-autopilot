@@ -1,0 +1,11 @@
+# Antrian ide untuk autopilot: satu ide per baris (baris diawali # diabaikan).
+# Autopilot mengambil ide paling atas; kalau kosong, Claude brainstorming sendiri.
+# Ide yang sudah jadi video dipindah ke content/ideas-done.txt.
+#
+# Formatnya "bikin dari nol": cukup sebut bendanya, Claude yang menyusun langkah masalah → solusi.
+# Boleh tambahkan poin yang wajib masuk setelah nama bendanya.
+#
+# Contoh:
+# Bikin kamar mandi dari nol (wajib bahas pipa leher angsa dan siapa penemunya)
+# Bikin jalan tol dari nol
+# Bikin mi instan dari nol

@@ -1,0 +1,67 @@
+{
+  "name": "reels-autopilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Generator video 'bikin dari nol' (Claude + Remotion) dengan posting ke Instagram Reels, YouTube Shorts, dan TikTok",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "tsx src/cli/index.ts menu",
+    "ui": "tsx src/cli/index.ts ui",
+    "make": "tsx src/cli/index.ts make",
+    "brand": "tsx src/cli/index.ts brand",
+    "autopilot": "tsx src/cli/index.ts autopilot",
+    "upload": "tsx src/cli/index.ts upload",
+    "list": "tsx src/cli/index.ts list",
+    "preview": "tsx src/cli/index.ts preview",
+    "rerender": "tsx src/cli/index.ts rerender",
+    "revoice": "tsx src/cli/index.ts revoice",
+    "voice": "tsx src/cli/index.ts voice",
+    "ig:setup": "tsx src/cli/index.ts ig-setup",
+    "check": "tsx src/cli/index.ts check",
+    "studio": "remotion studio src/remotion/index.ts",
+    "studio:agent": "remotion studio src/remotion/agent/examples/entry.tsx --public-dir=public",
+    "schedule:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/schedule-install.ps1",
+    "schedule:remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/schedule-remove.ps1",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "@inquirer/prompts": "8.8.0",
+    "@react-three/fiber": "9.8.2",
+    "@remotion/bundler": "4.0.543",
+    "@remotion/cli": "4.0.543",
+    "@remotion/google-fonts": "4.0.543",
+    "@remotion/layout-utils": "4.0.543",
+    "@remotion/renderer": "4.0.543",
+    "@remotion/three": "4.0.543",
+    "cross-spawn": "7.0.6",
+    "dotenv": "18.0.10",
+    "mediabunny": "1.64.0",
+    "msedge-tts": "2.1.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.543",
+    "three": "0.187.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "6.0.6",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.1": true,
+    "msedge-tts": false,
+    "onnxruntime-node": false,
+    "protobufjs": false
+  }
+}

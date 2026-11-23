@@ -1,0 +1,289 @@
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { config as loadEnv } from "dotenv";
+import { loadConfig } from "../core/config";
+import { writeJsonFile } from "../core/files";
+import { log } from "../core/log";
+import { paths, videoDir } from "../core/paths";
+import { PLATFORMS, parsePlatforms } from "../core/platforms";
+import { runInstagramSetup } from "../instagram";
+import { checkConnection } from "../pipeline/accounts";
+import { agentEntry, visualDir } from "../pipeline/agent-visual";
+import { runAutopilot } from "../pipeline/autopilot";
+import { listBrands, loadBrand } from "../pipeline/brands";
+import type { VideoRecord } from "../pipeline/history";
+import { loadProps, produceVideo, rerenderVideo, revoiceVideo } from "../pipeline/produce";
+import { publishVideo } from "../pipeline/publish";
+import { renderFrames } from "../pipeline/render";
+import { brandAngleToIdea, proposeBrandAngles } from "../pipeline/script";
+import { ThemeIdSchema } from "../shared/script-schema";
+import { startUiServer } from "../ui/server";
+import { createBrandInteractive, runMenu } from "./interactive";
+import { openStudio, printConnections, printHistory, printRecord } from "./ui";
+import { chooseVoice, printCloudVoices, runVoiceAudition } from "./voice";
+
+loadEnv({ path: paths.env, quiet: true });
+
+const HELP = `Reels Autopilot — Claude + Remotion → Instagram Reels · YouTube Shorts · TikTok
+
+  npm run ui                                 Dashboard web di browser (bikin video, posting, hubungkan akun)
+  npm start                                  Menu interaktif di terminal
+  npm run make -- "ide video" [opsi]         Bikin 1 video dari ide
+      --engine <mode>    agent (animasi custom buatan Claude, default config) | template (cepat)
+      --brand <slug>     video brand (profil di brands/<slug>.json); tanpa ide = Claude pilih angle
+      --ref <id>         tiru format video lama
+      --theme <tema>     midnight | sunset | ocean | forest | paper | neon
+      --upload           langsung posting setelah render
+      --to <platform>    tujuan posting, mis. instagram,youtube,tiktok (default: publish.platforms yang terhubung)
+      --no-research      tanpa web search (lebih cepat)
+      --no-voice         tanpa voiceover
+  npm run brand -- add | list                Kelola profil brand
+  npm run brand -- angles <slug> [--hint "arahan"]   Minta Claude 5 angle video untuk brand
+  npm run autopilot [-- --no-publish] [--engine template]  1 siklus otomatis: ide → video → posting
+  npm run upload -- <id> [--to instagram,youtube,tiktok]   Posting video yang sudah jadi
+  npm run list                               Riwayat video
+  npm run preview -- <id>                    Buka video di Remotion Studio
+  npm run rerender -- <id> [--engine ...]    Render ulang setelah Visual.tsx / props.json diedit (--engine agent: bikin animasinya kalau belum ada)
+  npm run revoice -- <id>                    Bacakan ulang narasi video dengan suara yang sekarang dipilih, lalu render ulang
+  npm run voice [-- "teks"]                  Halaman pilih suara: semua suara yang bisa dipakai membacakan naskah contoh
+  npm run voice -- mirip                     Cari & desain suara yang mirip patokan (voice.target), sedikit lebih asik
+  npm run voice -- pakai <nomor>             Pakai suara bernomor dari halaman suara terakhir
+  npm run voice -- list                      Daftar voice ElevenLabs (My Voices) & suara regional Gemini
+  npm run check                              Cek koneksi Instagram, YouTube, TikTok
+  npm run ig:setup                           Hubungkan Instagram lewat terminal (bisa juga di dashboard)
+  npm run schedule:install | schedule:remove Jadwal autopilot harian (Windows Task Scheduler)
+  npx tsx src/cli/index.ts stills <id> 30,120  Render frame tertentu jadi PNG (dipakai agent untuk review)`;
+
+async function cmdMake(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    allowNegative: true,
+    options: {
+      brand: { type: "string" },
+      ref: { type: "string" },
+      theme: { type: "string" },
+      engine: { type: "string" },
+      upload: { type: "boolean", default: false },
+      to: { type: "string" },
+      research: { type: "boolean" },
+      voice: { type: "boolean" },
+    },
+  });
+  const targets = values.to ? parsePlatforms(values.to) : null;
+  const brand = values.brand ? loadBrand(values.brand) : null;
+  let idea = positionals.join(" ").trim();
+  if (!idea && !brand) throw new Error('Tulis idenya, contoh: npm run make -- "kenapa tutup botol punya 21 gerigi"');
+  if (!idea && brand) {
+    const [angle] = await proposeBrandAngles(loadConfig(), brand, "");
+    log.info(`Angle dipilih otomatis: ${angle.title}`);
+    idea = brandAngleToIdea(angle);
+  }
+  const engine = parseEngine(values.engine);
+  const record = await produceVideo({
+    idea,
+    brand,
+    refId: values.ref ?? null,
+    theme: values.theme ? ThemeIdSchema.parse(values.theme) : null,
+    research: values.research ?? null,
+    voice: values.voice ?? null,
+    engine,
+    source: "manual",
+  });
+  printRecord(record);
+  if (values.upload) {
+    const { record: posted, outcomes } = await publishVideo(record.id, targets);
+    printRecord(posted);
+    if (outcomes.some((outcome) => outcome.result === "failed")) process.exitCode = 1;
+  }
+  return { videoId: record.id };
+}
+
+async function cmdBrand(args: string[]) {
+  const [action = "list", ...rest] = args;
+  if (action === "add") {
+    await createBrandInteractive();
+    return;
+  }
+  if (action === "angles") {
+    const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { hint: { type: "string" } } });
+    const [slug] = positionals;
+    if (!slug) throw new Error('Sebutkan brand-nya: npm run brand -- angles <slug> [--hint "arahan"]');
+    const angles = await proposeBrandAngles(loadConfig(), loadBrand(slug), values.hint ?? "");
+    for (const [index, angle] of angles.entries()) {
+      console.log(`${index + 1}. ${angle.title}\n   Hook : ${angle.hook}\n   Brand: ${angle.brandTieIn}`);
+    }
+    return { angles: angles.map((angle) => ({ ...angle, idea: brandAngleToIdea(angle) })) };
+  }
+  if (action !== "list") throw new Error(`Perintah brand tidak dikenal: ${action} (pakai: add | list | angles)`);
+  const brands = listBrands();
+  if (brands.length === 0) console.log("Belum ada brand. Tambah dengan: npm run brand -- add");
+  for (const { slug, profile } of brands) {
+    console.log(`${slug.padEnd(24)} ${profile.name}${profile.instagram ? ` (${profile.instagram})` : ""}`);
+  }
+}
+
+async function cmdAutopilot(args: string[]) {
+  const { values } = parseArgs({
+    args,
+    allowNegative: true,
+    options: { publish: { type: "boolean" }, engine: { type: "string" } },
+  });
+  const record = await runAutopilot({ publish: values.publish ?? null, engine: parseEngine(values.engine) });
+  if (record) printRecord(record);
+  return { videoId: record?.id ?? null };
+}
+
+async function cmdUpload(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { to: { type: "string" } } });
+  const id = requireId(positionals, "npm run upload -- <id> [--to instagram,youtube,tiktok]");
+  const { record, outcomes } = await publishVideo(id, values.to ? parsePlatforms(values.to) : null);
+  printRecord(record);
+  if (outcomes.some((outcome) => outcome.result === "failed")) process.exitCode = 1;
+  return { videoId: record.id, outcomes };
+}
+
+function requireId(args: string[], usage: string): string {
+  const [id] = args;
+  if (!id) throw new Error(`Sebutkan id video: ${usage} (lihat id dengan: npm run list)`);
+  return id;
+}
+
+function parseEngine(value: string | undefined): VideoRecord["engine"] | null {
+  if (value === undefined) return null;
+  if (value === "agent" || value === "template") return value;
+  throw new Error(`--engine harus "agent" atau "template" (diberikan: ${value})`);
+}
+
+async function cmdRerender(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { engine: { type: "string" } } });
+  const id = requireId(positionals, "npm run rerender -- <id> [--engine agent|template]");
+  const record = await rerenderVideo(id, parseEngine(values.engine));
+  printRecord(record);
+  return { videoId: record.id };
+}
+
+async function cmdVoice(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    allowNegative: true,
+    options: { open: { type: "boolean", default: true } },
+  });
+  const [action, value] = positionals;
+  if (action === "list") return printCloudVoices();
+  if (action === "pakai") {
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < 1) throw new Error("Pakai: npm run voice -- pakai <nomor> (nomor dari halaman suara)");
+    return chooseVoice(number);
+  }
+  if (action === "mirip") return runVoiceAudition({ mode: "mirip", text: value, open: values.open });
+  return runVoiceAudition({ mode: "semua", text: action, open: values.open });
+}
+
+async function cmdRevoice(args: string[]) {
+  const record = await revoiceVideo(requireId(args, "npm run revoice -- <id>"));
+  printRecord(record);
+  return { videoId: record.id };
+}
+
+/** Ukuran still review: setengah resolusi (540×960) cukup untuk menilai komposisi, dan jauh lebih cepat. */
+const STILL_SCALE = 0.5;
+
+/** Render frame tertentu dari output/<id> jadi PNG (engine agent kalau visual/entry.tsx ada). */
+async function cmdStills(args: string[]) {
+  const id = requireId(args, "npx tsx src/cli/index.ts stills <id> 30,120,240");
+  // PowerShell bisa memecah "30,120" jadi beberapa argumen; gabungkan lagi.
+  const frames = args.slice(1).join(",").split(",").filter(Boolean).map(Number);
+  if (frames.length === 0 || frames.some((frame) => !Number.isFinite(frame))) {
+    throw new Error("Sebutkan frame, mis.: stills <id> 30,120,240");
+  }
+  const dir = videoDir(id);
+  const props = loadProps(dir);
+  const agent = fs.existsSync(agentEntry(dir));
+  const files = await renderFrames(
+    { entryPoint: agent ? agentEntry(dir) : paths.remotionEntry, props, publicDir: path.join(dir, "public"), webgl: agent },
+    frames,
+    path.join(agent ? visualDir(dir) : dir, "stills"),
+    STILL_SCALE,
+  );
+  for (const file of files) console.log(file);
+}
+
+async function cmdCheck() {
+  const statuses = await Promise.all(PLATFORMS.map(checkConnection));
+  printConnections(statuses);
+  if (!statuses.some((status) => status.ok) || statuses.some((status) => status.connected && !status.ok)) {
+    process.exitCode = 1;
+  }
+}
+
+async function cmdUi(args: string[]) {
+  const { values } = parseArgs({
+    args,
+    allowNegative: true,
+    options: { port: { type: "string" }, open: { type: "boolean", default: true } },
+  });
+  const port = values.port === undefined ? loadConfig().ui.port : Number(values.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("--port harus angka 1024–65535.");
+  await startUiServer({ port, open: values.open });
+}
+
+/** Hasil perintah (mis. id video baru) untuk dashboard web yang menjalankan CLI ini sebagai proses anak. */
+async function run(command: string, args: string[]): Promise<unknown> {
+  switch (command) {
+    case "menu":
+      return runMenu();
+    case "ui":
+      return cmdUi(args);
+    case "make":
+      return cmdMake(args);
+    case "brand":
+      return cmdBrand(args);
+    case "autopilot":
+      return cmdAutopilot(args);
+    case "upload":
+      return cmdUpload(args);
+    case "list":
+      printHistory(Number(args[0]) || 30);
+      return;
+    case "preview":
+      return openStudio(requireId(args, "npm run preview -- <id>"));
+    case "ig-setup":
+      return runInstagramSetup();
+    case "check":
+      return cmdCheck();
+    case "rerender":
+      return cmdRerender(args);
+    case "stills":
+      return cmdStills(args);
+    case "voice":
+      return cmdVoice(args);
+    case "revoice":
+      return cmdRevoice(args);
+    case "help":
+    case "--help":
+    case "-h":
+      console.log(HELP);
+      return;
+    default:
+      console.log(HELP);
+      throw new Error(`Perintah tidak dikenal: ${command}`);
+  }
+}
+
+async function main() {
+  const [command = "menu", ...args] = process.argv.slice(2);
+  // Hanya proses ini yang melapor ke dashboard; perintah CLI yang dijalankan Claude di dalamnya (stills) tidak.
+  const resultFile = process.env.REELS_JOB_RESULT;
+  delete process.env.REELS_JOB_RESULT;
+  const result = await run(command, args);
+  if (resultFile && result !== undefined) writeJsonFile(resultFile, result);
+}
+
+main().catch((error: Error) => {
+  if (error.name === "ExitPromptError") return;
+  log.error(error.message);
+  process.exitCode = 1;
+});

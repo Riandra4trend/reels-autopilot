@@ -1,0 +1,112 @@
+{
+  "account": {
+    "handle": "@cara.dunia.bekerja",
+    "language": "id",
+    "niche": "Membangun benda, bangunan, dan sistem sehari-hari dari nol, selangkah demi selangkah, supaya kelihatan kenapa tiap bagiannya ada",
+    "audience": "Anak muda Indonesia 18-35 tahun yang suka konten edukasi ringan",
+    "pillars": [
+      "rumah & isinya (kamar mandi, dapur, listrik, air)",
+      "jalan, jembatan & bangunan besar",
+      "kendaraan & transportasi",
+      "benda & alat sehari-hari",
+      "makanan & cara membuatnya",
+      "teknologi, HP & internet",
+      "alam yang direkayasa manusia (bendungan, sumur, sawah)"
+    ],
+    "cta": "Begitulah cara dunia bekerja! Mau tau yang lainnya? Follow {handle}!",
+    "handleSpoken": "cara dunia bekerja",
+    "hashtags": [
+      "CaraDuniaBekerja"
+    ]
+  },
+  "llm": {
+    "provider": "auto",
+    "claude": {
+      "bin": null,
+      "model": "opus",
+      "effort": null
+    },
+    "omp": {
+      "bin": null,
+      "model": null,
+      "thinking": "high"
+    },
+    "research": true,
+    "timeoutMinutes": 20,
+    "agentTimeoutMinutes": 75,
+    "agentEffort": "high"
+  },
+  "voice": {
+    "enabled": true,
+    "provider": "auto",
+    "edge": {
+      "name": "en-AU-WilliamMultilingualNeural",
+      "rate": "+12%",
+      "pitch": "+0Hz"
+    },
+    "elevenlabs": {
+      "voiceId": null,
+      "model": "eleven_multilingual_v2",
+      "stability": 0.4,
+      "similarity": 0.75,
+      "style": 0.25,
+      "speed": 1.05
+    },
+    "gemini": {
+      "voice": "voice_o19ba0dwv18b",
+      "model": "gemini-3.8-flash-tts",
+      "style": "upbeat, playful, punchy",
+      "emphasis": true
+    },
+    "target": {
+      "references": [
+        "How Come - septic tank.mp3",
+        "How Come - listrik ke colokan.mp3"
+      ],
+      "delivery": "He talks like he is sharing a mind-blowing fact with a close friend: brisk and punchy, pitch jumping up on the key word of every phrase, quick pauses at commas, a half-second beat between sentences, and a playful smile in his voice.",
+      "timbre": "A young Indonesian man in his early twenties with a natural Jakarta accent and a warm, slightly low voice with a light friendly rasp."
+    }
+  },
+  "video": {
+    "engine": "agent",
+    "fallbackToTemplate": true,
+    "targetSeconds": 100,
+    "captions": true,
+    "sfx": true,
+    "musicLevelDb": -18,
+    "maxSeconds": 180,
+    "crf": 18
+  },
+  "publish": {
+    "platforms": [
+      "instagram",
+      "youtube",
+      "tiktok"
+    ],
+    "markAiGenerated": true
+  },
+  "instagram": {
+    "paidPartnershipLabel": true,
+    "inviteBrandAsCollaborator": false
+  },
+  "youtube": {
+    "privacy": "public",
+    "categoryId": "27",
+    "madeForKids": false,
+    "notifySubscribers": true
+  },
+  "autopilot": {
+    "publish": true,
+    "brainstormCount": 8,
+    "minConfidence": "medium"
+  },
+  "schedule": {
+    "times": [
+      "11:30",
+      "19:00"
+    ]
+  },
+  "ui": {
+    "port": 4400
+  }
+}

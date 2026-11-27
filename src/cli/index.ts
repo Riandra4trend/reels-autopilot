@@ -11,15 +11,16 @@ import { runInstagramSetup } from "../instagram";
 import { checkConnection } from "../pipeline/accounts";
 import { agentEntry, visualDir } from "../pipeline/agent-visual";
 import { runAutopilot } from "../pipeline/autopilot";
-import { listBrands, loadBrand } from "../pipeline/brands";
+import { type BrandProfile, listBrands, loadBrand } from "../pipeline/brands";
 import type { VideoRecord } from "../pipeline/history";
-import { loadProps, produceVideo, rerenderVideo, revoiceVideo } from "../pipeline/produce";
+import { loadProps, produceFromDraft, produceVideo, rerenderVideo, revoiceVideo, writeDraft } from "../pipeline/produce";
 import { publishVideo } from "../pipeline/publish";
 import { renderFrames } from "../pipeline/render";
-import { brandAngleToIdea, proposeBrandAngles } from "../pipeline/script";
+import { brandAngleToIdea, checkScript, proposeBrandAngles } from "../pipeline/script";
 import { ThemeIdSchema } from "../shared/script-schema";
 import { startUiServer } from "../ui/server";
 import { createBrandInteractive, runMenu } from "./interactive";
+import { cmdSlogan, cmdTake } from "./narration";
 import { openStudio, printConnections, printHistory, printRecord } from "./ui";
 import { chooseVoice, printCloudVoices, runVoiceAudition } from "./voice";
 
@@ -29,7 +30,22 @@ const HELP = `Reels Autopilot — Claude + Remotion → Instagram Reels · YouTu
 
   npm run ui                                 Dashboard web di browser (bikin video, posting, hubungkan akun)
   npm start                                  Menu interaktif di terminal
-  npm run make -- "ide video" [opsi]         Bikin 1 video dari ide
+  npm run script -- "ide video" [opsi]       Tahap 1 Naskah: Claude tulis naskah ke data/drafts/<id>.json (edit di dashboard → Naskah)
+      --brand <slug>     video brand (profil di brands/<slug>.json); tanpa ide = Claude pilih angle
+      --ref <id>         tiru format video lama
+      --theme <tema>     midnight | sunset | ocean | forest | paper | neon
+      --no-research      tanpa web search (lebih cepat)
+  npm run take -- <id> [opsi suara]          Tahap 2 Suara: rekam narasi (take) naskah; bandingkan, lalu pilih satu
+      --voice <id>       suara (voice Gemini, nama Edge, atau voiceId ElevenLabs); default = suara di Pengaturan
+      --provider <p>     gemini | edge | elevenlabs
+      --style "gaya"     arahan gaya bicara Gemini, mis. "warm and enthusiastic, smiling"
+      --no-emphasis      kata kunci tidak ditekan (Gemini) · --rate +10% / --pitch +2Hz (Edge)
+  npm run take -- <id> --preview [--style "…" …]  Cuplikan pembuka dengan beberapa gaya bicara (Gemini), murah & cepat
+  npm run take -- <id> --use <n> | --list   Pakai take nomor n untuk video (--use none = batal) / daftar take
+  npm run slogan [-- opsi suara] [--count 4] Rekam kandidat slogan penutup (ajakan follow) dengan suara ini
+  npm run slogan -- --lock <id> | --unlock <voiceKey> | --list   Kunci slogan: penutup sama persis di semua video
+  npm run make -- --draft <id> [opsi]        Tahap 3 Video: animasi + render dari naskah dan take terpilih (opsi: --engine, --no-voice, --upload, --to)
+  npm run make -- "ide video" [opsi]         Ketiga tahap sekali jalan tanpa berhenti (narasi dengan suara default)
       --engine <mode>    agent (animasi custom buatan Claude, default config) | template (cepat)
       --brand <slug>     video brand (profil di brands/<slug>.json); tanpa ide = Claude pilih angle
       --ref <id>         tiru format video lama
@@ -55,12 +71,57 @@ const HELP = `Reels Autopilot — Claude + Remotion → Instagram Reels · YouTu
   npm run schedule:install | schedule:remove Jadwal autopilot harian (Windows Task Scheduler)
   npx tsx src/cli/index.ts stills <id> 30,120  Render frame tertentu jadi PNG (dipakai agent untuk review)`;
 
+/** Ide dari argumen; video brand tanpa ide = angle pertama yang diusulkan Claude. */
+async function resolveIdea(positionals: string[], brand: BrandProfile | null, example: string): Promise<string> {
+  const idea = positionals.join(" ").trim();
+  if (idea) return idea;
+  if (!brand) throw new Error(`Tulis idenya, contoh: ${example}`);
+  const [angle] = await proposeBrandAngles(loadConfig(), brand, "");
+  log.info(`Angle dipilih otomatis: ${angle.title}`);
+  return brandAngleToIdea(angle);
+}
+
+async function cmdScript(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    allowNegative: true,
+    options: {
+      brand: { type: "string" },
+      ref: { type: "string" },
+      theme: { type: "string" },
+      research: { type: "boolean" },
+    },
+  });
+  const config = loadConfig();
+  const brand = values.brand ? loadBrand(values.brand) : null;
+  const idea = await resolveIdea(positionals, brand, 'npm run script -- "kenapa tutup botol punya 21 gerigi"');
+  const draft = await writeDraft(
+    {
+      idea,
+      brand,
+      refId: values.ref ?? null,
+      theme: values.theme ? ThemeIdSchema.parse(values.theme) : null,
+      research: values.research ?? null,
+    },
+    config,
+  );
+  const { errors, warnings } = checkScript(draft.script, brand !== null, config);
+  log.ok(`Naskah tersimpan: ${path.join(paths.drafts, `${draft.id}.json`)}`);
+  for (const issue of errors) log.warn(`Harus diperbaiki: ${issue.message}`);
+  for (const issue of warnings) log.warn(`Catatan: ${issue.message}`);
+  if (errors.length === 0 && warnings.length === 0) log.info("Pemeriksaan naskah: aman.");
+  log.info(`Edit dulu kalau perlu (dashboard: halaman Naskah), lalu lanjutkan: npm run make -- --draft ${draft.id}`);
+  return { draftId: draft.id };
+}
+
 async function cmdMake(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     allowNegative: true,
     options: {
+      draft: { type: "string" },
       brand: { type: "string" },
       ref: { type: "string" },
       theme: { type: "string" },
@@ -72,25 +133,27 @@ async function cmdMake(args: string[]) {
     },
   });
   const targets = values.to ? parsePlatforms(values.to) : null;
-  const brand = values.brand ? loadBrand(values.brand) : null;
-  let idea = positionals.join(" ").trim();
-  if (!idea && !brand) throw new Error('Tulis idenya, contoh: npm run make -- "kenapa tutup botol punya 21 gerigi"');
-  if (!idea && brand) {
-    const [angle] = await proposeBrandAngles(loadConfig(), brand, "");
-    log.info(`Angle dipilih otomatis: ${angle.title}`);
-    idea = brandAngleToIdea(angle);
-  }
   const engine = parseEngine(values.engine);
-  const record = await produceVideo({
-    idea,
-    brand,
-    refId: values.ref ?? null,
-    theme: values.theme ? ThemeIdSchema.parse(values.theme) : null,
-    research: values.research ?? null,
-    voice: values.voice ?? null,
-    engine,
-    source: "manual",
-  });
+  let record: VideoRecord;
+  if (values.draft) {
+    if (positionals.length > 0 || values.brand || values.ref || values.theme || values.research !== undefined) {
+      throw new Error("--draft tidak bisa digabung dengan ide, --brand, --ref, --theme, atau --research/--no-research: semuanya sudah ada di naskah.");
+    }
+    record = await produceFromDraft(values.draft, { engine, voice: values.voice ?? null });
+  } else {
+    const brand = values.brand ? loadBrand(values.brand) : null;
+    const idea = await resolveIdea(positionals, brand, 'npm run make -- "kenapa tutup botol punya 21 gerigi"');
+    record = await produceVideo({
+      idea,
+      brand,
+      refId: values.ref ?? null,
+      theme: values.theme ? ThemeIdSchema.parse(values.theme) : null,
+      research: values.research ?? null,
+      voice: values.voice ?? null,
+      engine,
+      source: "manual",
+    });
+  }
   printRecord(record);
   if (values.upload) {
     const { record: posted, outcomes } = await publishVideo(record.id, targets);
@@ -237,6 +300,12 @@ async function run(command: string, args: string[]): Promise<unknown> {
       return runMenu();
     case "ui":
       return cmdUi(args);
+    case "script":
+      return cmdScript(args);
+    case "take":
+      return cmdTake(args);
+    case "slogan":
+      return cmdSlogan(args);
     case "make":
       return cmdMake(args);
     case "brand":

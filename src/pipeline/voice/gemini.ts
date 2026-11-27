@@ -97,7 +97,8 @@ export async function listGeminiVoices(languageCode: string): Promise<GeminiVoic
   const url = new URL(`${apiBase()}/v1beta/voices`);
   url.searchParams.set("language_code", languageCode);
   url.searchParams.set("page_size", "100");
-  const response = await fetch(url, { headers: { "x-goog-api-key": requireKey() } });
+  // Daftar ini dibuka dashboard (tahap Suara): jangan sampai halaman menunggu selamanya kalau jaringan macet.
+  const response = await fetch(url, { headers: { "x-goog-api-key": requireKey() }, signal: AbortSignal.timeout(15_000) });
   const body = await readBody<VoicesResponse>(response);
   if (!response.ok || body.error) throw new Error(describeError(response.status, body));
   return (body.voices ?? []).map((voice) => ({

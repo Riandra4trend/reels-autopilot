@@ -10,6 +10,9 @@
   "scripts": {
     "start": "tsx src/cli/index.ts menu",
     "ui": "tsx src/cli/index.ts ui",
+    "script": "tsx src/cli/index.ts script",
+    "take": "tsx src/cli/index.ts take",
+    "slogan": "tsx src/cli/index.ts slogan",
     "make": "tsx src/cli/index.ts make",
     "brand": "tsx src/cli/index.ts brand",
     "autopilot": "tsx src/cli/index.ts autopilot",

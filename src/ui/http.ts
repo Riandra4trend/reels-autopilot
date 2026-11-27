@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { z } from "zod";
+
+export type Context = { req: IncomingMessage; url: URL; params: string[]; port: number };
+/** Satu endpoint API: metode, pola path (grup = params), handler. */
+export type Route = [method: string, pattern: RegExp, handler: (ctx: Context) => unknown];
 
 /** Error dengan status HTTP; `extra` ikut dikirim di body JSON (mis. daftar Page untuk dipilih). */
 export class HttpError extends Error {
@@ -45,6 +50,13 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "Body request harus objek JSON.");
   return value as Record<string, unknown>;
+}
+
+/** Body JSON yang divalidasi zod; tidak valid → 400 dengan pesan zod. */
+export async function parseBody<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
+  const parsed = schema.safeParse(await readJsonBody(req));
+  if (!parsed.success) throw new HttpError(400, `Data tidak valid:\n${z.prettifyError(parsed.error)}`);
+  return parsed.data;
 }
 
 const MIME: Record<string, string> = {

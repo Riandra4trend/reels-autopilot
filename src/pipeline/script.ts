@@ -4,8 +4,8 @@ import { findWordFrame } from "../shared/beats";
 import { type Scene, type VideoScript, VideoScriptSchema } from "../shared/script-schema";
 import type { BrandProfile } from "./brands";
 import { normalizeHashtags } from "./caption";
-import { applyStandardCta, closingLine } from "./cta";
-import { brainstormPrompt, brandAnglesPrompt, scriptPrompt, targetWords, WRITER_SYSTEM } from "./prompts";
+import { closingLine, ctaLine, withoutFollowCta } from "./cta";
+import { brainstormPrompt, brandAnglesPrompt, scriptPrompt, targetWords, WORDS_PER_SECOND, WRITER_SYSTEM } from "./prompts";
 import { generateStructured, type StructuredResult } from "./structured";
 
 const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
@@ -16,8 +16,8 @@ const MAX_WORDS_RATIO = 1.3;
 const MAX_HOOK_WORDS = 22;
 const MIN_CHAPTERS = 3;
 
-/** Aturan struktur yang tidak bisa diekspresikan di JSON Schema. */
-export function scriptProblems(script: VideoScript, expectBrand: boolean, config: AppConfig): string[] {
+/** Aturan struktur yang tidak bisa diekspresikan di JSON Schema; naskah yang melanggar tidak bisa dijadikan video. */
+export function scriptStructureProblems(script: VideoScript, expectBrand: boolean, config: AppConfig): string[] {
   const problems: string[] = [];
   const types = script.scenes.map((scene) => scene.type);
   if (types[0] !== "hook") problems.push('scenes[0] harus bertipe "hook"');
@@ -36,19 +36,89 @@ export function scriptProblems(script: VideoScript, expectBrand: boolean, config
       problems.push(`scene ${index} (number): prefix/suffix tidak boleh berisi angka; taruh rentang di label`);
     }
   });
-
-  const words = script.scenes.reduce((sum, scene) => sum + countWords(scene.voiceover), 0);
-  const target = targetWords(config);
-  if (words < target * MIN_WORDS_RATIO || words > target * MAX_WORDS_RATIO) {
-    problems.push(`total kata voiceover ${words}; targetkan sekitar ${target} kata`);
-  }
-  const hookWords = countWords(script.scenes[0]?.voiceover ?? "");
-  if (hookWords > MAX_HOOK_WORDS) problems.push(`voiceover hook ${hookWords} kata; cukup SATU kalimat 10-18 kata`);
   const last = script.scenes.at(-1);
   if (last?.type === "cta" && countWords(closingLine(last.voiceover, config)) < 3) {
     problems.push('voiceover scene "cta" harus berisi kalimat penutup (mis. "Selamat, kamu udah bikin …"), tanpa ajakan follow');
   }
   return problems;
+}
+
+/** Panjang narasi (total kata & hook); `scene` = indeks scene yang bermasalah, null = seluruh naskah. */
+function lengthIssues(script: VideoScript, config: AppConfig): ScriptIssue[] {
+  const issues: ScriptIssue[] = [];
+  const words = script.scenes.reduce((sum, scene) => sum + countWords(scene.voiceover), 0);
+  const target = targetWords(config);
+  if (words < target * MIN_WORDS_RATIO || words > target * MAX_WORDS_RATIO) {
+    issues.push({ scene: null, message: `total kata voiceover ${words}; targetkan sekitar ${target} kata` });
+  }
+  const hookWords = countWords(script.scenes[0]?.voiceover ?? "");
+  if (hookWords > MAX_HOOK_WORDS) {
+    issues.push({ scene: 0, message: `voiceover hook ${hookWords} kata; cukup SATU kalimat 10-18 kata` });
+  }
+  return issues;
+}
+
+export function scriptLengthProblems(script: VideoScript, config: AppConfig): string[] {
+  return lengthIssues(script, config).map((issue) => issue.message);
+}
+
+/** Semua aturan untuk naskah buatan Claude (dipakai untuk minta perbaikan). */
+export function scriptProblems(script: VideoScript, expectBrand: boolean, config: AppConfig): string[] {
+  return [...scriptStructureProblems(script, expectBrand, config), ...scriptLengthProblems(script, config)];
+}
+
+/** Satu temuan pemeriksaan naskah; `scene` = indeks di `script.scenes`, null = seluruh naskah. */
+export type ScriptIssue = { scene: number | null; message: string };
+export type ScriptCheck = { errors: ScriptIssue[]; warnings: ScriptIssue[] };
+
+function sceneLabel(index: number, count: number): string {
+  if (index === 0) return "Pembuka";
+  if (index === count - 1) return "Penutup";
+  return `Babak ${index}`;
+}
+
+/**
+ * Pemeriksaan naskah yang diedit user. Error = struktur rusak (video tidak bisa dibuat);
+ * peringatan = panjang narasi, kata kunci/efek suara yang tidak diucapkan (dibuang saat video dibuat),
+ * dan ajakan follow yang ikut diketik di penutup (diganti ajakan dari config).
+ */
+export function checkScript(script: VideoScript, expectBrand: boolean, config: AppConfig): ScriptCheck {
+  const errors = scriptStructureProblems(script, expectBrand, config).map((message) => ({ scene: null, message }));
+  const warnings = lengthIssues(script, config);
+  const count = script.scenes.length;
+  script.scenes.forEach((scene, index) => {
+    const label = sceneLabel(index, count);
+    for (const keyword of scene.keywords) {
+      if (!isSpoken(scene.voiceover, keyword.trim())) {
+        warnings.push({ scene: index, message: `${label}: kata kunci "${keyword}" tidak diucapkan di narasi, jadi tidak disorot.` });
+      }
+    }
+    for (const cue of scene.sfx) {
+      if (!isSpoken(scene.voiceover, cue.word)) {
+        warnings.push({
+          scene: index,
+          message: `${label}: efek suara "${cue.sound}" di kata "${cue.word}" tidak diucapkan di narasi, jadi tidak dipakai.`,
+        });
+      }
+    }
+  });
+  const last = script.scenes.at(-1);
+  if (last?.type === "cta" && countWords(closingLine(last.voiceover, config)) < countWords(last.voiceover)) {
+    warnings.push({ scene: count - 1, message: "Penutup: ajakan follow diganti otomatis dengan ajakan dari Pengaturan." });
+  }
+  return { errors, warnings };
+}
+
+export type ScriptStats = { words: number; targetWords: number; estSeconds: number };
+
+/** Jumlah kata naskah (tanpa ajakan follow) dan perkiraan durasi video setelah ajakan follow ditambahkan. */
+export function scriptStats(script: VideoScript, config: AppConfig): ScriptStats {
+  const words = script.scenes.reduce((sum, scene) => sum + countWords(scene.voiceover), 0);
+  return {
+    words,
+    targetWords: targetWords(config),
+    estSeconds: Math.round((words + countWords(ctaLine(config, true))) / WORDS_PER_SECOND),
+  };
 }
 
 /** Apakah kata/frasa ini benar-benar diucapkan di voiceover (aturan pencocokan sama dengan renderer). */
@@ -103,7 +173,8 @@ export async function writeScript(input: WriteScriptInput): Promise<StructuredRe
     },
     input.config,
   );
-  return { ...result, value: applyStandardCta(normalizeScript(result.value), input.config) };
+  // Ajakan follow baru ditempel saat video dibuat (applyStandardCta), jadi naskah hanya menyimpan kalimat penutup.
+  return { ...result, value: withoutFollowCta(normalizeScript(result.value), input.config) };
 }
 
 const IdeasSchema = z.object({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/core/config";
-import { applyStandardCta, followWordIndex, spokenHandle } from "../src/pipeline/cta";
+import { applyStandardCta, closingLine, closingLineOfVideo, followWordIndex, spokenHandle } from "../src/pipeline/cta";
 import type { VideoScript } from "../src/shared/script-schema";
 
 const config = {
@@ -50,5 +50,13 @@ describe("standard follow CTA", () => {
   it("shows the follow card from the start when there is no closing line", () => {
     const script = applyStandardCta(scriptWithCta("Follow ya!"), config);
     expect(followWordIndex(script, config)).toBe(0);
+  });
+
+  it("drops an older follow invitation from a finished video even after the configured CTA changed", () => {
+    const changed = { account: { ...config.account, cta: "Begitulah cara dunia bekerja! Follow {handle}!" } } as AppConfig;
+    const voiceover = `Selamat, kamu udah bikin jembatan! ${SPOKEN_CTA}`;
+    // Tanpa kartu follow lama, pertanyaannya ikut terbaca lagi sebelum ajakan yang baru.
+    expect(closingLine(voiceover, changed)).toBe("Selamat, kamu udah bikin jembatan! Ingin tahu informasi menarik lainnya?");
+    expect(closingLineOfVideo(voiceover, "Ingin tahu informasi menarik lainnya?", changed)).toBe("Selamat, kamu udah bikin jembatan!");
   });
 });

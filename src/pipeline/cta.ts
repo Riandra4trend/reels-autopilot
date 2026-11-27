@@ -13,6 +13,11 @@ export function ctaLine(config: AppConfig, spoken: boolean): string {
   return config.account.cta.replaceAll("{handle}", spoken ? spokenHandle(config) : config.account.handle);
 }
 
+/** Teks kartu follow: kalimat pertanyaan pertama ajakan follow (sampai "?"), maksimal 70 karakter. */
+export function followCardText(config: AppConfig): string {
+  return ctaLine(config, false).split(/(?<=\?)\s+/)[0].slice(0, 70);
+}
+
 const comparable = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
@@ -27,6 +32,25 @@ export function closingLine(voiceover: string, config: AppConfig): string {
 }
 
 /**
+ * Kalimat penutup video yang sudah jadi. Ajakan follow yang berlaku saat video itu dibuat bisa beda dengan yang
+ * sekarang; kartu follow-nya (`cardText`, kalimat pertama ajakan itu) menandai awalnya, jadi semua mulai dari situ
+ * dibuang sebelum aturan `closingLine` biasa.
+ */
+export function closingLineOfVideo(voiceover: string, cardText: string | undefined, config: AppConfig): string {
+  const sentences = voiceover.split(/(?<=[.!?])\s+/);
+  const card = comparable(cardText ?? "");
+  const cut = card ? sentences.findIndex((_, index) => comparable(sentences.slice(index).join(" ")).startsWith(card)) : -1;
+  return closingLine(cut >= 0 ? sentences.slice(0, cut).join(" ") : voiceover, config);
+}
+
+/** Naskah tersimpan: voiceover scene terakhir hanya kalimat penutup; ajakan follow ditempel saat video dibuat. */
+export function withoutFollowCta(script: VideoScript, config: AppConfig): VideoScript {
+  const last = script.scenes.at(-1);
+  if (!last || last.type !== "cta") return script;
+  return { ...script, scenes: [...script.scenes.slice(0, -1), { ...last, voiceover: closingLine(last.voiceover, config) }] };
+}
+
+/**
  * Scene terakhir = kalimat penutup buatan Claude + ajakan follow standar dari config (voiceover),
  * dan kartu follow menampilkan kalimat pertanyaannya.
  */
@@ -34,10 +58,9 @@ export function applyStandardCta(script: VideoScript, config: AppConfig): VideoS
   const last = script.scenes.at(-1);
   if (!last || last.type !== "cta") return script;
   const voiceover = [closingLine(last.voiceover, config), ctaLine(config, true)].filter(Boolean).join(" ");
-  const question = ctaLine(config, false).split(/(?<=\?)\s+/)[0];
   return {
     ...script,
-    scenes: [...script.scenes.slice(0, -1), { ...last, voiceover, text: question.slice(0, 70) }],
+    scenes: [...script.scenes.slice(0, -1), { ...last, voiceover, text: followCardText(config) }],
   };
 }
 

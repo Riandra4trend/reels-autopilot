@@ -10,6 +10,7 @@ export const POST_STATE_LABEL = { posted: "Sudah diposting", inbox: "Draft di in
 export const ENGINE_LABEL = { agent: "Animasi 3D custom", template: "Template" };
 export const CONFIDENCE_LABEL = { high: "Tinggi", medium: "Sedang", low: "Rendah" };
 export const JOB_KIND_LABEL = {
+  script: "Tulis naskah",
   make: "Bikin video",
   autopilot: "Autopilot",
   publish: "Posting",
@@ -18,6 +19,9 @@ export const JOB_KIND_LABEL = {
   angles: "Ide angle brand",
   voice: "Audisi suara",
   schedule: "Jadwal",
+  take: "Rekam narasi",
+  preview: "Cuplikan gaya bicara",
+  slogan: "Rekam slogan",
 };
 export const JOB_STATE_LABEL = { running: "Berjalan", done: "Selesai", failed: "Gagal", canceled: "Dibatalkan" };
 const LOG_LEVEL_LABEL = { info: "info", step: "langkah", ok: "ok", warn: "peringatan", error: "error" };
@@ -85,6 +89,12 @@ const ICONS = {
   send: ["M4 12l16-8-6 16-2-7z"],
   trash: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13"],
   clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7v5l3 2"],
+  file: ["M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z", "M14 3v5h5", "M9 13h6", "M9 17h6"],
+  edit: ["M4 20h4L19 9l-4-4L4 16z", "M13.5 6.5l4 4"],
+  "arrow-up": ["M12 19V5", "M6 11l6-6 6 6"],
+  "arrow-down": ["M12 5v14", "M6 13l6 6 6-6"],
+  play: ["M7 4l13 8-13 8z"],
+  lock: ["M6 11h12v10H6z", "M8 11V7a4 4 0 0 1 8 0v4"],
 };
 
 /** Ikon SVG inline (path statis, dekoratif). */
@@ -403,4 +413,46 @@ export function debounce(fn, ms) {
     clearTimeout(timer);
     timer = setTimeout(() => fn(...args), ms);
   };
+}
+
+const PRODUCTION_STEPS = [
+  ["naskah", "Naskah", ""],
+  ["suara", "Suara", "/suara"],
+  ["video", "Video", "/video"],
+];
+
+/**
+ * Stepper tahap produksi naskah: 1 Naskah · 2 Suara · 3 Video. `active` = key tahap yang sedang dibuka,
+ * `done` = `{ naskah, suara, video }` (true → tahap ditandai selesai).
+ */
+export function productionStepper(draftId, active, done = {}) {
+  const base = `#/naskah/${encodeURIComponent(draftId)}`;
+  return h(
+    "nav",
+    { class: "stepper", "aria-label": "Tahap produksi" },
+    h(
+      "ol",
+      null,
+      PRODUCTION_STEPS.map(([key, label, suffix], index) => {
+        const isActive = key === active;
+        const isDone = Boolean(done[key]);
+        return h(
+          "li",
+          { class: ["stepper-step", isActive && "is-active", isDone && "is-done"] },
+          h(
+            "a",
+            { href: `${base}${suffix}`, "aria-current": isActive ? "step" : null },
+            h("span", { class: "stepper-num", "aria-hidden": "true" }, isDone ? icon("check", 14) : String(index + 1)),
+            h(
+              "span",
+              { class: "stepper-label" },
+              h("span", { class: "sr-only", text: `Tahap ${index + 1}: ` }),
+              label,
+              isDone && h("span", { class: "sr-only", text: " (selesai)" }),
+            ),
+          ),
+        );
+      }),
+    ),
+  );
 }

@@ -122,7 +122,8 @@ export async function listElevenLabsVoices(): Promise<ElevenLabsVoice[]> {
   url.searchParams.set("voice_type", "non-default");
   url.searchParams.set("page_size", "100");
   url.searchParams.set("include_total_count", "false");
-  const response = await fetch(url, { headers: { "xi-api-key": apiKey } });
+  // Daftar ini dibuka dashboard (tahap Suara): jangan sampai halaman menunggu selamanya kalau jaringan macet.
+  const response = await fetch(url, { headers: { "xi-api-key": apiKey }, signal: AbortSignal.timeout(15_000) });
   const body = (await response.json().catch(() => ({}))) as ErrorBody & {
     voices?: Array<{
       voice_id: string;

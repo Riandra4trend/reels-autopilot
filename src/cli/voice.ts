@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { type AppConfig, loadConfig, updateConfigFile } from "../core/config";
+import { type AppConfig, loadConfig } from "../core/config";
 import { readJsonFile, writeJsonFile } from "../core/files";
 import { log } from "../core/log";
 import { openInBrowser } from "../core/open";
 import { paths } from "../core/paths";
+import { EDGE_VOICES, GEMINI_FEATURED } from "../pipeline/voice/catalog";
+import { saveDefaultVoice, voiceChoiceFor, voiceLabel } from "../pipeline/voice/choice";
 import { synthesizeEdge } from "../pipeline/voice/edge";
 import {
   type ElevenLabsVoice,
@@ -14,8 +16,8 @@ import {
   synthesizeElevenLabs,
 } from "../pipeline/voice/elevenlabs";
 import { designGeminiVoice, type GeminiVoice, listGeminiVoices, synthesizeGemini } from "../pipeline/voice/gemini";
-import { emphasize, speakable } from "../pipeline/voice/index";
-import { resolveVoiceProvider, type Synthesis, type VoiceProviderId, voiceLabel } from "../pipeline/voice/provider";
+import { emphasize, speakable } from "../pipeline/voice/text";
+import { resolveVoiceProvider, type Synthesis, type VoiceProviderId } from "../pipeline/voice/provider";
 
 const SAMPLE_TEXT = {
   id: "Kalau kamu gali lubang sampai keluar air, kamu udah punya sumur. Tapi dinding tanahnya longsor, airnya jadi keruh kayak kopi susu. Jadi dindingnya kamu lapisi cincin beton. Ini namanya buis beton. Selamat, kamu udah bikin sumur yang nggak ambruk!",
@@ -27,24 +29,6 @@ const SAMPLE_KEYWORDS = {
   en: ["well", "cave in", "chocolate milk", "concrete rings", "well casing"],
 } as const;
 
-// en-US-AndrewMultilingualNeural sengaja tidak ada: untuk teks Indonesia layanannya sering memutus stream di tengah.
-const EDGE_VOICES = [
-  { name: "en-AU-WilliamMultilingualNeural", note: "pria, multilingual" },
-  { name: "en-US-BrianMultilingualNeural", note: "pria, santai, multilingual" },
-  { name: "de-DE-FlorianMultilingualNeural", note: "pria, multilingual" },
-  { name: "fr-FR-RemyMultilingualNeural", note: "pria, multilingual" },
-  { name: "en-US-AvaMultilingualNeural", note: "wanita, multilingual" },
-  { name: "en-US-EmmaMultilingualNeural", note: "wanita, multilingual" },
-  { name: "id-ID-ArdiNeural", note: "pria, suara Indonesia standar, default versi awal aplikasi ini" },
-  { name: "id-ID-GadisNeural", note: "wanita, suara Indonesia standar" },
-];
-
-const GEMINI_VOICES = [
-  { name: "Achird", note: "ramah" },
-  { name: "Puck", note: "ceria" },
-  { name: "Charon", note: "informatif" },
-  { name: "Sulafat", note: "hangat" },
-];
 /** Jumlah suara regional (penutur asli bahasa akun) dari Extended Voice Library yang ikut diaudisi. */
 const GEMINI_REGIONAL_VOICES = 4;
 /** Batas voice ElevenLabs yang diaudisi sekaligus: tiap contoh memakai ±250 kredit akunmu. */
@@ -180,7 +164,7 @@ async function allCandidates(config: AppConfig): Promise<Candidate[]> {
       name: voice.id,
       note: `${voice.name}, ${voice.description}`.slice(0, 80),
     }));
-    for (const voice of [...regional, ...GEMINI_VOICES]) {
+    for (const voice of [...regional, ...GEMINI_FEATURED]) {
       list.push(geminiCandidate(config, current, `Gemini · ${voice.name} (${voice.note})`, voice.name, config.voice.gemini.style, null));
     }
   }
@@ -495,21 +479,14 @@ export function chooseVoice(number: number): void {
     throw new Error(`Nomor ${number} tidak ada di halaman suara terakhir. Buka lagi dengan: npm run voice (atau npm run voice -- mirip)`);
   }
   const { provider, ...perProvider } = choice.settings;
-  const withChoice = (voice: Record<string, unknown>) => {
-    const merged = { ...voice };
-    for (const [key, value] of Object.entries(perProvider)) {
-      merged[key] = { ...((merged[key] as Record<string, unknown> | undefined) ?? {}), ...value };
-    }
-    return merged;
-  };
-  // Suara cloud tetap lewat "auto" kalau auto memang memilih provider itu: saat layanannya gagal (kuota habis,
-  // jaringan), narasi jatuh ke Edge dan videonya ditahan untuk review, bukan video tanpa suara.
   const current = loadConfig();
-  const chosen = withChoice(current.voice) as AppConfig["voice"];
-  const viaAuto = provider !== "edge" && resolveVoiceProvider({ ...current, voice: { ...chosen, provider: "auto" } }) === provider;
-  const config = updateConfigFile((raw) => {
-    raw.voice = { ...withChoice((raw.voice as Record<string, unknown> | undefined) ?? {}), provider: viaAuto ? "auto" : provider };
-  });
+  const voice: Record<string, unknown> = { ...current.voice };
+  for (const [key, value] of Object.entries(perProvider)) {
+    voice[key] = { ...(voice[key] as Record<string, unknown>), ...value };
+  }
+  const picked = voiceChoiceFor({ ...current, voice: voice as AppConfig["voice"] }, provider);
+  if (!picked) throw new Error(`Suara nomor ${number} tidak lengkap; buat ulang halaman suaranya.`);
+  const config = saveDefaultVoice(picked, current);
   log.ok(`Suara narator sekarang: ${voiceLabel(resolveVoiceProvider(config), config)} (${choice.title})`);
   const key = provider === "elevenlabs" ? "ELEVENLABS_API_KEY" : provider === "gemini" ? "GEMINI_API_KEY" : null;
   if (key && !process.env[key]) log.warn(`${key} belum ada di .env, jadi suara ini belum bisa dipakai.`);
@@ -536,7 +513,7 @@ export async function printCloudVoices(): Promise<void> {
     for (const voice of await listGeminiVoices(localeOf(config))) {
       console.log(`  ${voice.id.padEnd(28)} ${[voice.name, voice.description].filter(Boolean).join(" · ")}`);
     }
-    console.log(`  Suara unggulan: ${GEMINI_VOICES.map((voice) => voice.name).join(", ")}, Kore, Zubenelgenubi, ...`);
+    console.log(`  Suara unggulan: ${GEMINI_FEATURED.map((voice) => voice.name).join(", ")}, Kore, Zubenelgenubi, ...`);
     console.log('  Pakai: "voice": { "provider": "gemini", "gemini": { "voice": "<id>" } }');
   }
 }

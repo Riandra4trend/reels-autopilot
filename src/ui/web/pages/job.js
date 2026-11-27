@@ -114,8 +114,22 @@ export async function render(root, ctx) {
       h("dt", { text: "Durasi" }),
       elapsedEl,
       job.videoId && [h("dt", { text: "Video" }), h("dd", null, h("a", { href: `#/video/${encodeURIComponent(job.videoId)}`, text: "Buka halaman video" }))],
+      job.draftId &&
+        !job.videoId && [
+          h("dt", { text: "Naskah" }),
+          h(
+            "dd",
+            null,
+            voiceStage()
+              ? h("a", { href: `#/naskah/${encodeURIComponent(job.draftId)}/suara`, text: "Buka tahap Suara" })
+              : h("a", { href: `#/naskah/${encodeURIComponent(job.draftId)}`, text: "Buka naskah" }),
+          ),
+        ],
     );
   };
+
+  /** Rekam narasi & cuplikan gaya bicara dibuka dari tahap Suara naskahnya. */
+  const voiceStage = () => job.kind === "take" || job.kind === "preview";
 
   const renderResult = () => {
     const parts = [];
@@ -124,6 +138,11 @@ export async function render(root, ctx) {
     const result = job.result && typeof job.result === "object" ? job.result : null;
     if (result && job.state === "done") {
       const actions = [];
+      if (result.draftId && voiceStage()) {
+        actions.push(h("a", { class: "btn btn-primary", href: `#/naskah/${encodeURIComponent(result.draftId)}/suara` }, icon("mic"), "Buka tahap Suara"));
+      } else if (result.draftId) {
+        actions.push(h("a", { class: "btn btn-primary", href: `#/naskah/${encodeURIComponent(result.draftId)}` }, icon("file"), "Buka naskah"));
+      }
       if (result.videoId) {
         actions.push(h("a", { class: "btn btn-primary", href: `#/video/${encodeURIComponent(result.videoId)}` }, icon("video"), "Lihat video"));
       }
@@ -184,12 +203,19 @@ export async function render(root, ctx) {
     renderResult();
   };
 
+  // Naskah selesai ditulis saat halaman ini terbuka → langsung buka editornya.
+  const openFinishedDraft = () => {
+    const draftId = job.result && typeof job.result === "object" ? job.result.draftId : null;
+    if (job.kind === "script" && job.state === "done" && draftId) ctx.navigate(`#/naskah/${encodeURIComponent(draftId)}`);
+  };
+
   ctx.on("job", (update) => {
     if (update.id !== id) return;
     const wasRunning = job.state === "running";
     Object.assign(job, update);
     renderAll();
     if (wasRunning && job.state !== "running") {
+      openFinishedDraft();
       // Ambil log lengkap sekali lagi supaya tidak ada baris yang terlewat saat koneksi SSE sempat putus.
       api.get(`/api/jobs/${seg(id)}`).then((full) => ctx.isActive() && full.logs.forEach(log.add)).catch(() => {});
     }
@@ -198,9 +224,11 @@ export async function render(root, ctx) {
     try {
       const full = await api.get(`/api/jobs/${seg(id)}`);
       if (!ctx.isActive()) return;
+      const wasRunning = job.state === "running";
       job = full;
       full.logs.forEach(log.add);
       renderAll();
+      if (wasRunning && job.state !== "running") openFinishedDraft();
     } catch {
       // Biarkan tampilan lama; SSE akan mencoba lagi.
     }

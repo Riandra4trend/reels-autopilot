@@ -6,19 +6,24 @@ import { log } from "../core/log";
 import { paths, videoDir } from "../core/paths";
 import { buildBeats } from "../shared/beats";
 import { REEL_FPS } from "../shared/constants";
-import { type BrandStyle, type ReelProps, type SceneTiming, type ThemeId, type VideoScript, VideoScriptSchema } from "../shared/script-schema";
+import { type BrandStyle, type ReelProps, type ThemeId, type VideoScript, VideoScriptSchema } from "../shared/script-schema";
 import { agentEntry, createAgentVisual, visualDir, writeAgentTimeline } from "./agent-visual";
-import { type BrandProfile, brandDisclosure, resolveBrandLogo, saveBrand } from "./brands";
+import { type BrandProfile, brandDisclosure, loadBrand, resolveBrandLogo, saveBrand } from "./brands";
 import { buildCaption } from "./caption";
-import { followWordIndex } from "./cta";
-import { findRecord, recentTitles, upsertRecord, type VideoRecord } from "./history";
+import { applyStandardCta, closingLineOfVideo, ctaLine, followWordIndex } from "./cta";
+import { deleteDraft, loadDraft, type ScriptDraft, saveDraft } from "./drafts";
+import { findRecord, loadHistory, recentTitles, upsertRecord, type VideoRecord } from "./history";
 import { measureLoudness } from "./loudness";
 import { renderReel } from "./render";
-import { writeScript } from "./script";
+import { checkScript, normalizeScript, writeScript } from "./script";
+import { isTakeCurrent, loadTake, NARRATION_SRC, type Take, takeAudioFile } from "./takes";
 import { buildTimeline, coverFrame } from "./timeline";
-import { type Narration, narrate } from "./voice/index";
+import { defaultVoiceChoice } from "./voice/choice";
+import { recordNarration, type SceneVoice } from "./voice/index";
+import { narrationText, speakable } from "./voice/text";
 
-export type ProduceInput = {
+/** Input langkah 1 (ide -> naskah). */
+export type DraftInput = {
   idea: string;
   brand: BrandProfile | null;
   /** id video lama yang formatnya mau ditiru (lihat `npm run list`). */
@@ -27,10 +32,23 @@ export type ProduceInput = {
   theme: ThemeId | null;
   /** null = ikut reels.config.json */
   research: boolean | null;
+};
+
+export type ProduceInput = DraftInput & {
   voice: boolean | null;
   /** null = ikut reels.config.json (video.engine). */
   engine: VideoRecord["engine"] | null;
   source: VideoRecord["source"];
+};
+
+/** Narasi video: take pilihan tahap Suara, direkam saat video dibuat (sekali jalan/autopilot), atau tanpa suara. */
+type NarrationSource = { kind: "take"; take: Take; file: string } | { kind: "record" } | { kind: "none" };
+
+type VideoOptions = {
+  engine: VideoRecord["engine"] | null;
+  narration: NarrationSource;
+  source: VideoRecord["source"];
+  createdAt: Date;
 };
 
 const CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 } as const;
@@ -40,6 +58,8 @@ const REFERENCE_VOICE_LUFS = -17;
 /** Alasan review soal narasi; diganti setiap narasinya dibuat ulang (revoice). */
 const VOICE_FALLBACK_REASON = "narasi memakai suara cadangan Edge";
 const VOICE_FAILED_REASON = "voiceover gagal dibuat, video tanpa suara narasi";
+
+const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 function videoId(now: Date, label: string): string {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -118,6 +138,27 @@ function reviewReasons(script: VideoScript, durationSec: number, voiceIssue: str
 }
 
 /**
+ * Kata pertama ajakan follow di scene terakhir (kartu follow muncul di kata itu). Dengan narasi dihitung dari kata
+ * yang benar-benar dibacakan: teks lisan bisa punya jumlah kata berbeda dari naskah (mis. "50%" → "50 persen").
+ */
+function followIndex(script: VideoScript, voices: SceneVoice[], config: AppConfig): number {
+  const words = voices.at(-1)?.words;
+  if (!words || script.scenes.at(-1)?.type !== "cta") return followWordIndex(script, config);
+  return Math.max(0, words.length - countWords(speakable(ctaLine(config, true), config.account.language)));
+}
+
+/**
+ * Naskah video lama dengan ajakan follow dari Pengaturan sekarang: ajakan yang dipakai saat video itu dibuat (bisa
+ * sudah diganti, mis. akun ganti nama) dibuang dulu.
+ */
+function withCurrentCta(script: VideoScript, config: AppConfig): VideoScript {
+  const last = script.scenes.at(-1);
+  if (!last || last.type !== "cta") return script;
+  const closing = { ...last, voiceover: closingLineOfVideo(last.voiceover, last.text, config) };
+  return applyStandardCta({ ...script, scenes: [...script.scenes.slice(0, -1), closing] }, config);
+}
+
+/**
  * Naskah video lama yang bisa dijadikan contoh format (`--ref`): null kalau script.json tidak ada atau dibuat
  * dengan format lama (tipe scene yang sudah tidak dikenal).
  */
@@ -126,13 +167,11 @@ export function findReferenceScript(id: string): VideoScript | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** Ide -> naskah (Claude) -> narasi (TTS) -> render (Remotion) -> output/<id>/ + riwayat. */
-export async function produceVideo(input: ProduceInput, config: AppConfig = loadConfig()): Promise<VideoRecord> {
-  const createdAt = new Date();
-  const id = videoId(createdAt, input.brand ? `${input.brand.name} ${input.idea}` : input.idea);
-  const dir = videoDir(id);
-  const publicDir = path.join(dir, "public");
-  log.step(`Video ${id}`);
+/** Ide -> naskah (Claude). Belum disimpan ke mana pun; id naskah = id video nantinya. */
+async function scriptStage(input: DraftInput, config: AppConfig): Promise<ScriptDraft> {
+  const createdAt = new Date().toISOString();
+  const id = videoId(new Date(createdAt), input.brand ? `${input.brand.name} ${input.idea}` : input.idea);
+  log.step(`Naskah ${id}`);
 
   const research = input.research ?? config.llm.research;
   const reference = input.refId ? findReferenceScript(findRecord(input.refId).id) : null;
@@ -149,34 +188,65 @@ export async function produceVideo(input: ProduceInput, config: AppConfig = load
     research,
   });
   const script: VideoScript = { ...written.value, theme: input.theme ?? reference?.theme ?? written.value.theme };
-  // Folder baru dibuat setelah naskah jadi, supaya kegagalan Claude (limit, timeout) tidak meninggalkan folder kosong.
+  log.ok(`Naskah: "${script.title}" (${script.scenes.length} scene, confidence ${script.confidence})`);
+  return {
+    id,
+    idea: input.idea,
+    brand: input.brand ? slugify(input.brand.name) : null,
+    refId: input.refId,
+    research,
+    createdAt,
+    updatedAt: createdAt,
+    llm: { provider: written.provider, durationMs: written.durationMs, attempts: written.attempts },
+    script,
+    chosenTake: null,
+  };
+}
+
+/** Naskah + narasi -> visual (animasi atau template) -> render (Remotion) -> output/<id>/ + riwayat. */
+async function videoStage(draft: ScriptDraft, brand: BrandProfile | null, options: VideoOptions, config: AppConfig): Promise<VideoRecord> {
+  const { id } = draft;
+  const dir = videoDir(id);
+  const publicDir = path.join(dir, "public");
+  log.step(`Video ${id}`);
+
+  const script = applyStandardCta(normalizeScript(draft.script), config);
   fs.mkdirSync(publicDir, { recursive: true });
   writeJsonFile(path.join(dir, "script.json"), script);
-  log.ok(`Naskah: "${script.title}" (${script.scenes.length} scene, confidence ${script.confidence})`);
 
-  const brandSlug = input.brand ? saveBrand(input.brand) : null;
-  const { musicSrc, brandStyle } = stageAssets(publicDir, config, input.brand);
+  const brandSlug = brand ? saveBrand(brand) : null;
+  const { musicSrc, brandStyle } = stageAssets(publicDir, config, brand);
 
-  let voices: Array<SceneTiming["voice"]> = [];
+  let voices: SceneVoice[] = [];
   // Terisi kalau narasi tidak sesuai pilihan user: video ditahan untuk review, tidak diposting otomatis.
   let voiceIssue: string | null = null;
-  if (input.voice ?? config.voice.enabled) {
+  const narrationFile = path.join(publicDir, NARRATION_SRC);
+  const { narration } = options;
+  if (narration.kind === "take") {
+    fs.mkdirSync(path.dirname(narrationFile), { recursive: true });
+    fs.copyFileSync(narration.file, narrationFile);
+    voices = narration.take.voices;
+    if (narration.take.fallbackReason) voiceIssue = `${VOICE_FALLBACK_REASON}: ${narration.take.fallbackReason}`;
+    log.info(`Narasi: take ${narration.take.number} (${narration.take.label}).`);
+  } else if (narration.kind === "record") {
     try {
-      const narration = await narrate(
-        script.scenes.map((scene) => scene.voiceover),
-        publicDir,
+      const recorded = await recordNarration({
+        text: narrationText(script, config),
+        choice: defaultVoiceChoice(config),
+        fallback: config.voice.provider === "auto",
+        outFile: narrationFile,
+        src: NARRATION_SRC,
         config,
-        script.scenes.map((scene) => scene.keywords),
-      );
-      voices = narration.voices;
-      if (narration.fallbackReason) voiceIssue = `${VOICE_FALLBACK_REASON}: ${narration.fallbackReason}`;
+      });
+      voices = recorded.voices;
+      if (recorded.fallbackReason) voiceIssue = `${VOICE_FALLBACK_REASON}: ${recorded.fallbackReason}`;
     } catch (error) {
       voiceIssue = VOICE_FAILED_REASON;
       log.warn(`${(error as Error).message} — lanjut render tanpa voiceover`);
     }
   }
 
-  const { timings, followCardFrom } = buildTimeline(script.scenes, voices, followWordIndex(script, config));
+  const { timings, followCardFrom } = buildTimeline(script.scenes, voices, followIndex(script, voices, config));
   const music = await musicBed(publicDir, musicSrc, voices[0]?.src ?? null, config);
   const props: ReelProps = {
     script,
@@ -202,7 +272,7 @@ export async function produceVideo(input: ProduceInput, config: AppConfig = load
   let engine: VideoRecord["engine"] = "template";
   let engineNote: string | null = null;
   let rendered: { durationSec: number; sizeBytes: number } | null = null;
-  if ((input.engine ?? config.video.engine) === "agent") {
+  if ((options.engine ?? config.video.engine) === "agent") {
     try {
       const entryPoint = await createAgentVisual({ id, dir, props, config });
       rendered = await renderReel({ entryPoint, props, publicDir, webgl: true }, output);
@@ -214,7 +284,7 @@ export async function produceVideo(input: ProduceInput, config: AppConfig = load
     }
   }
   const { durationSec, sizeBytes } = rendered ?? (await renderReel(templateSource, output));
-  fs.writeFileSync(path.join(dir, "caption.txt"), buildCaption(script, config, input.brand), "utf8");
+  fs.writeFileSync(path.join(dir, "caption.txt"), buildCaption(script, config, brand), "utf8");
 
   const reasons = reviewReasons(script, durationSec, voiceIssue, config);
   if (engineNote) reasons.push(`${TEMPLATE_FALLBACK_REASON}; buat animasinya nanti: npm run rerender -- ${id} --engine agent`);
@@ -222,17 +292,17 @@ export async function produceVideo(input: ProduceInput, config: AppConfig = load
     id,
     title: script.title,
     topic: script.topic,
-    idea: input.idea,
-    kind: input.brand ? "brand" : "organic",
+    idea: draft.idea,
+    kind: brand ? "brand" : "organic",
     brand: brandSlug,
-    source: input.source,
-    createdAt: createdAt.toISOString(),
+    source: options.source,
+    createdAt: options.createdAt.toISOString(),
     status: reasons.length > 0 ? "needs_review" : "rendered",
     theme: script.theme,
     confidence: script.confidence,
     durationSec: Number(durationSec.toFixed(2)),
     thumbOffsetMs: Math.round((cover / REEL_FPS) * 1000),
-    llm: { provider: written.provider, durationMs: written.durationMs, attempts: written.attempts },
+    llm: draft.llm,
     voice: voices.length > 0,
     engine,
     engineNote,
@@ -242,6 +312,67 @@ export async function produceVideo(input: ProduceInput, config: AppConfig = load
   upsertRecord(record);
   log.ok(`Selesai: ${path.join(dir, "video.mp4")} (${durationSec.toFixed(1)} detik, ${(sizeBytes / 1_048_576).toFixed(1)} MB)`);
   for (const reason of reasons) log.warn(`Perlu review: ${reason}`);
+  return record;
+}
+
+/** Ide -> naskah (Claude) -> narasi (TTS) -> render (Remotion) -> output/<id>/ + riwayat, sekali jalan. */
+export async function produceVideo(input: ProduceInput, config: AppConfig = loadConfig()): Promise<VideoRecord> {
+  const draft = await scriptStage(input, config);
+  const narration: NarrationSource = (input.voice ?? config.voice.enabled) ? { kind: "record" } : { kind: "none" };
+  return videoStage(draft, input.brand, { engine: input.engine, narration, source: input.source, createdAt: new Date(draft.createdAt) }, config);
+}
+
+/** Tahap 1: ide -> naskah (Claude) yang disimpan di data/drafts/<id>.json supaya bisa diedit dulu. */
+export async function writeDraft(input: DraftInput, config: AppConfig = loadConfig()): Promise<ScriptDraft> {
+  const draft = await scriptStage(input, config);
+  saveDraft(draft);
+  return draft;
+}
+
+/**
+ * Narasi untuk video dari naskah: take yang dipilih di tahap Suara. Belum ada take terpilih (mis. langsung
+ * `npm run make -- --draft`) → narasi direkam saat video dibuat dengan suara default. Take basi ditolak.
+ */
+function draftNarration(draft: ScriptDraft, voice: boolean | null, config: AppConfig): NarrationSource {
+  if (!(voice ?? config.voice.enabled)) return { kind: "none" };
+  if (draft.chosenTake === null) {
+    log.info("Belum ada take narasi yang dipilih: narasi direkam sekarang dengan suara default.");
+    return { kind: "record" };
+  }
+  const take = loadTake(draft.id, draft.chosenTake);
+  if (!isTakeCurrent(take, draft, config)) {
+    throw new Error(
+      `Take ${take.number} direkam sebelum naskah atau ajakan follow-nya diubah. Rekam take baru di tahap Suara ` +
+        `(dashboard, atau npm run take -- ${draft.id}).`,
+    );
+  }
+  return { kind: "take", take, file: takeAudioFile(draft.id, take.number) };
+}
+
+/**
+ * Tahap 3: naskah (sudah diedit) + narasi pilihan -> video. Naskah dan rekamannya dihapus setelah video jadi; kalau
+ * gagal, semuanya tetap ada dan bisa dicoba lagi.
+ */
+export async function produceFromDraft(
+  id: string,
+  options: { engine: VideoRecord["engine"] | null; voice: boolean | null },
+  config: AppConfig = loadConfig(),
+): Promise<VideoRecord> {
+  const draft = loadDraft(id);
+  const brand = draft.brand ? loadBrand(draft.brand) : null;
+  const { errors } = checkScript(draft.script, brand !== null, config);
+  if (errors.length > 0) {
+    throw new Error(`Naskah belum bisa dibuat jadi video:\n${errors.map((issue) => `- ${issue.message}`).join("\n")}`);
+  }
+  if (loadHistory().some((record) => record.id === draft.id)) {
+    throw new Error(`Video "${draft.id}" sudah ada di riwayat; naskah ini sudah pernah dibuat jadi video.`);
+  }
+  const narration = draftNarration(draft, options.voice, config);
+  // Sisa percobaan sebelumnya yang gagal di tengah jalan (mis. render error): mulai dari folder bersih.
+  fs.rmSync(videoDir(draft.id), { recursive: true, force: true });
+
+  const record = await videoStage(draft, brand, { engine: options.engine, narration, source: "manual", createdAt: new Date() }, config);
+  deleteDraft(draft.id);
   return record;
 }
 
@@ -261,91 +392,123 @@ export function loadProps(dir: string): ReelProps {
 }
 
 /**
- * Render ulang video yang sudah ada dari output/<id>/ (props.json + aset), mis. setelah Visual.tsx atau props diedit.
- * Engine default: agent kalau visual/Visual.tsx ada, selain itu template. Kalau engine agent diminta tapi Visual.tsx
- * belum ada (mis. dulu jatuh ke template karena kuota Claude habis), animasinya dibuat dulu untuk naskah dan narasi
- * yang sama. caption.txt tidak diubah.
+ * Render video yang sudah ada dari output/<id>/ (props.json + aset). Video & cover baru ditulis ke file sementara dan
+ * baru menggantikan yang lama kalau render berhasil. Engine default: agent kalau visual/Visual.tsx ada, selain itu
+ * template; engine agent tanpa Visual.tsx (dulu jatuh ke template) → animasinya dibuat dulu. Riwayat tidak diubah;
+ * pemanggil menyimpan record hasilnya.
  */
-export async function rerenderVideo(
-  id: string,
-  engine: VideoRecord["engine"] | null,
-  config: AppConfig = loadConfig(),
-): Promise<VideoRecord> {
-  const record = findRecord(id);
+async function renderStored(record: VideoRecord, engine: VideoRecord["engine"] | null, config: AppConfig): Promise<VideoRecord> {
   const dir = videoDir(record.id);
   const props = loadProps(dir);
   const hasVisual = fs.existsSync(path.join(dir, "visual", "Visual.tsx"));
   const useAgent = (engine ?? (hasVisual ? "agent" : "template")) === "agent";
   if (useAgent && !hasVisual) await createAgentVisual({ id: record.id, dir, props, config });
-  const { durationSec, sizeBytes } = await renderReel(
-    {
-      entryPoint: useAgent ? agentEntry(dir) : paths.remotionEntry,
-      props,
-      publicDir: path.join(dir, "public"),
-      webgl: useAgent,
-    },
-    {
-      videoFile: path.join(dir, "video.mp4"),
-      coverFile: path.join(dir, "cover.jpg"),
-      coverFrame: Math.round((record.thumbOffsetMs / 1000) * REEL_FPS),
-      crf: config.video.crf,
-    },
-  );
+  const next = { videoFile: path.join(dir, "video.next.mp4"), coverFile: path.join(dir, "cover.next.jpg") };
+  let rendered: { durationSec: number; sizeBytes: number };
+  try {
+    rendered = await renderReel(
+      { entryPoint: useAgent ? agentEntry(dir) : paths.remotionEntry, props, publicDir: path.join(dir, "public"), webgl: useAgent },
+      { ...next, coverFrame: Math.round((record.thumbOffsetMs / 1000) * REEL_FPS), crf: config.video.crf },
+    );
+    fs.renameSync(next.videoFile, path.join(dir, "video.mp4"));
+    fs.renameSync(next.coverFile, path.join(dir, "cover.jpg"));
+  } finally {
+    fs.rmSync(next.videoFile, { force: true });
+    fs.rmSync(next.coverFile, { force: true });
+  }
   // Animasi 3D menggantikan tampilan template cadangan, jadi alasan review itu tidak berlaku lagi.
   const remainingReasons = useAgent
     ? record.reviewReasons.filter((reason) => !reason.startsWith(TEMPLATE_FALLBACK_REASON))
     : record.reviewReasons;
-  const updated: VideoRecord = {
+  log.ok(
+    `Render selesai: ${path.join(dir, "video.mp4")} (${rendered.durationSec.toFixed(1)} detik, ${(rendered.sizeBytes / 1_048_576).toFixed(1)} MB)`,
+  );
+  return {
     ...record,
-    durationSec: Number(durationSec.toFixed(2)),
+    durationSec: Number(rendered.durationSec.toFixed(2)),
     engine: useAgent ? "agent" : "template",
     engineNote: null,
     reviewReasons: remainingReasons,
     status: remainingReasons.length > 0 ? "needs_review" : "rendered",
   };
+}
+
+/** Render ulang video yang sudah ada, mis. setelah Visual.tsx atau props.json diedit. caption.txt tidak diubah. */
+export async function rerenderVideo(
+  id: string,
+  engine: VideoRecord["engine"] | null,
+  config: AppConfig = loadConfig(),
+): Promise<VideoRecord> {
+  const updated = await renderStored(findRecord(id), engine, config);
   upsertRecord(updated);
-  log.ok(`Render ulang selesai: ${path.join(dir, "video.mp4")} (${durationSec.toFixed(1)} detik, ${(sizeBytes / 1_048_576).toFixed(1)} MB)`);
   return updated;
 }
 
+/** File video yang ikut diganti saat narasi dibacakan ulang (dicadangkan supaya bisa dikembalikan kalau gagal). */
+const REVOICE_FILES = ["props.json", "script.json", path.join("visual", "timeline.json")];
+
 /**
- * Bacakan ulang narasi video yang sudah jadi dengan suara yang sekarang dipilih di config, lalu render ulang.
- * Naskah, animasi, dan caption.txt tetap; animasi 3D ikut timing baru karena semua gerakannya terikat ke kata.
+ * Bacakan ulang narasi video yang sudah jadi dengan suara default sekarang dan ajakan follow (slogan) dari Pengaturan
+ * sekarang, lalu render ulang. Animasi dan caption.txt tetap; animasi 3D ikut timing baru karena semua gerakannya
+ * terikat ke kata. Kalau render gagal, narasi dan props lama dikembalikan.
  */
 export async function revoiceVideo(id: string, config: AppConfig = loadConfig()): Promise<VideoRecord> {
   const record = findRecord(id);
   const dir = videoDir(record.id);
   const publicDir = path.join(dir, "public");
   const props = loadProps(dir);
-  const { script } = props;
+  const script = withCurrentCta(props.script, config);
 
-  // Rekam di folder sementara dulu: kalau suaranya gagal dibuat, narasi lama tetap utuh.
+  // Rekam di folder sementara dulu: kalau suaranya gagal dibuat, video lama tetap utuh.
   const staging = path.join(dir, ".revoice");
+  const backup = path.join(dir, ".revoice-backup");
   fs.rmSync(staging, { recursive: true, force: true });
-  let narration: Narration;
+  fs.rmSync(backup, { recursive: true, force: true });
   try {
-    narration = await narrate(
-      script.scenes.map((scene) => scene.voiceover),
-      staging,
+    const narration = await recordNarration({
+      text: narrationText(script, config),
+      choice: defaultVoiceChoice(config),
+      fallback: config.voice.provider === "auto",
+      outFile: path.join(staging, NARRATION_SRC),
+      src: NARRATION_SRC,
       config,
-      script.scenes.map((scene) => scene.keywords),
-    );
-    fs.rmSync(path.join(publicDir, "voice"), { recursive: true, force: true });
-    fs.renameSync(path.join(staging, "voice"), path.join(publicDir, "voice"));
+    });
+
+    fs.mkdirSync(backup, { recursive: true });
+    if (fs.existsSync(path.join(publicDir, "voice"))) fs.renameSync(path.join(publicDir, "voice"), path.join(backup, "voice"));
+    for (const file of REVOICE_FILES) {
+      if (!fs.existsSync(path.join(dir, file))) continue;
+      fs.mkdirSync(path.dirname(path.join(backup, file)), { recursive: true });
+      fs.copyFileSync(path.join(dir, file), path.join(backup, file));
+    }
+    try {
+      fs.renameSync(path.join(staging, "voice"), path.join(publicDir, "voice"));
+      const { timings, followCardFrom } = buildTimeline(script.scenes, narration.voices, followIndex(script, narration.voices, config));
+      const music = await musicBed(publicDir, props.music?.src ?? null, narration.voices[0]?.src ?? null, config);
+      writeJsonFile(path.join(dir, "props.json"), { ...props, script, timings, followCardFrom, music } satisfies ReelProps);
+      writeJsonFile(path.join(dir, "script.json"), script);
+      if (fs.existsSync(visualDir(dir))) writeAgentTimeline(dir, buildBeats(script, timings));
+
+      const reasons = [
+        ...record.reviewReasons.filter((reason) => !reason.startsWith(VOICE_FALLBACK_REASON) && reason !== VOICE_FAILED_REASON),
+        ...(narration.fallbackReason ? [`${VOICE_FALLBACK_REASON}: ${narration.fallbackReason}`] : []),
+      ];
+      const thumbOffsetMs = Math.round((coverFrame(timings) / REEL_FPS) * 1000);
+      const updated = await renderStored({ ...record, voice: true, reviewReasons: reasons, thumbOffsetMs }, null, config);
+      upsertRecord(updated);
+      log.ok(`Narasi baru: ${narration.label}${narration.slogan === "tetap" ? " + slogan tetap" : ""}`);
+      return updated;
+    } catch (error) {
+      fs.rmSync(path.join(publicDir, "voice"), { recursive: true, force: true });
+      if (fs.existsSync(path.join(backup, "voice"))) fs.renameSync(path.join(backup, "voice"), path.join(publicDir, "voice"));
+      for (const file of REVOICE_FILES) {
+        if (fs.existsSync(path.join(backup, file))) fs.copyFileSync(path.join(backup, file), path.join(dir, file));
+      }
+      log.warn("Bacakan ulang gagal: narasi dan props lama dikembalikan.");
+      throw error;
+    }
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
+    fs.rmSync(backup, { recursive: true, force: true });
   }
-
-  const { timings, followCardFrom } = buildTimeline(script.scenes, narration.voices, followWordIndex(script, config));
-  const music = await musicBed(publicDir, props.music?.src ?? null, narration.voices[0]?.src ?? null, config);
-  writeJsonFile(path.join(dir, "props.json"), { ...props, timings, followCardFrom, music } satisfies ReelProps);
-  if (fs.existsSync(visualDir(dir))) writeAgentTimeline(dir, buildBeats(script, timings));
-
-  const reviewReasons = [
-    ...record.reviewReasons.filter((reason) => !reason.startsWith(VOICE_FALLBACK_REASON) && reason !== VOICE_FAILED_REASON),
-    ...(narration.fallbackReason ? [`${VOICE_FALLBACK_REASON}: ${narration.fallbackReason}`] : []),
-  ];
-  upsertRecord({ ...record, voice: true, reviewReasons, thumbOffsetMs: Math.round((coverFrame(timings) / REEL_FPS) * 1000) });
-  log.ok(`Narasi baru: ${narration.label}`);
-  return rerenderVideo(record.id, null, config);
 }

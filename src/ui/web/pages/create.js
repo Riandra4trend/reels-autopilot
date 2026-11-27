@@ -1,4 +1,7 @@
-/** Halaman `#/buat` — form bikin video baru (ide, brand + angle dari Claude, engine, referensi, tema, posting). */
+/**
+ * Halaman `#/buat` — langkah 1 dari 2: ide (atau brand + angle dari Claude), referensi, tema, riset → Claude menulis
+ * naskah yang disimpan sebagai naskah editable. Engine, suara, dan posting dipilih di editor naskah (`#/naskah/<id>`).
+ */
 import { api, seg } from "../api.js";
 import {
   asyncButton,
@@ -10,12 +13,9 @@ import {
   logView,
   mount,
   pageHeader,
-  PLATFORM_LABEL,
-  PLATFORMS,
   spinner,
   toast,
   toggle,
-  uid,
 } from "../ui.js";
 
 const LOGO_MAX_BYTES = 5 * 1024 * 1024;
@@ -25,42 +25,33 @@ const draft = {
   idea: "",
   kind: "organic",
   brand: "",
-  engine: null,
   refId: "",
   theme: "",
   research: null,
-  voice: null,
-  publish: [],
   anglesJobId: null,
   angles: null,
   hint: "",
 };
 
+const TITLE = "Buat video";
+const SUBTITLE = "Langkah 1 dari 2: tulis idenya, Claude menyusun naskahnya. Naskah bisa kamu edit dulu sebelum dijadikan video.";
+
 export async function render(root, ctx) {
-  ctx.setTitle("Buat video");
-  mount(root, pageHeader("Buat video", "Tulis idenya, sisanya dikerjakan otomatis."), spinner());
+  ctx.setTitle(TITLE);
+  mount(root, pageHeader(TITLE, SUBTITLE), spinner());
 
   let brands;
   let videos;
-  let connections;
   try {
-    [brands, videos, connections] = await Promise.all([
-      api.get("/api/brands"),
-      api.get("/api/videos"),
-      api.get("/api/connections").catch(() => []),
-    ]);
+    [brands, videos] = await Promise.all([api.get("/api/brands"), api.get("/api/videos")]);
   } catch (error) {
-    if (ctx.isActive()) mount(root, pageHeader("Buat video"), errorBox(error, () => render(root, ctx)));
+    if (ctx.isActive()) mount(root, pageHeader(TITLE), errorBox(error, () => render(root, ctx)));
     return;
   }
   if (!ctx.isActive()) return;
 
   const meta = ctx.meta;
-  draft.engine ??= meta.defaults.engine;
   draft.research ??= meta.defaults.research;
-  draft.voice ??= meta.defaults.voice;
-  const connected = new Set(connections.filter((c) => c.connected).map((c) => c.platform));
-  draft.publish = draft.publish.filter((p) => connected.has(p));
 
   // ---------- ide ----------
   const ideaArea = h("textarea", {
@@ -267,37 +258,6 @@ export async function render(root, ctx) {
     h("div", { class: "subcard" }, h("h3", { text: "Butuh ide? Minta angle dari Claude" }), anglesSlot),
   );
 
-  // ---------- engine ----------
-  const engineGroup = h(
-    "div",
-    { class: "choice-grid", role: "radiogroup", "aria-label": "Engine video" },
-    [
-      ["agent", "Animasi 3D custom", "±40–70 menit. Claude membuat animasi khusus untuk video ini."],
-      ["template", "Template cepat", "±5–15 menit. Visual dari template yang sudah ada."],
-    ].map(([value, label, desc]) =>
-      h(
-        "label",
-        { class: "choice" },
-        h("input", {
-          type: "radio",
-          name: "engine",
-          value,
-          checked: draft.engine === value,
-          onchange: () => {
-            draft.engine = value;
-          },
-        }),
-        h(
-          "span",
-          { class: "choice-body" },
-          h("strong", { text: label }),
-          h("span", { class: "small muted", text: desc }),
-          value === meta.defaults.engine && h("span", { class: "small accent-text", text: "Default" }),
-        ),
-      ),
-    ),
-  );
-
   // ---------- referensi + tema ----------
   const refSelect = h(
     "select",
@@ -321,81 +281,32 @@ export async function render(root, ctx) {
     draft.theme = themeSelect.value;
   });
 
-  // ---------- toggle ----------
+  // ---------- riset ----------
   const research = toggle("Riset fakta", draft.research, {}, "Claude mencari dan mencatat sumber sebelum menulis naskah.");
   research.input.addEventListener("change", () => {
     draft.research = research.input.checked;
   });
-  const voice = toggle("Voiceover", draft.voice, {}, `Suara sekarang: ${meta.voiceLabel}`);
-  voice.input.addEventListener("change", () => {
-    draft.voice = voice.input.checked;
-  });
-
-  // ---------- posting langsung ----------
-  const publishWarn = h("div");
-  const renderPublishWarn = () =>
-    mount(
-      publishWarn,
-      draft.publish.length > 0 &&
-        callout(
-          "warn",
-          "Langsung diposting tanpa review",
-          h("p", {
-            text: `Begitu selesai dirender, video langsung diposting ke ${draft.publish.map((p) => PLATFORM_LABEL[p]).join(", ")} tanpa kamu tonton dulu.`,
-          }),
-        ),
-    );
-  const publishGroup = h(
-    "fieldset",
-    { class: "fieldset" },
-    h("legend", { text: "Langsung posting setelah jadi" }),
-    h("p", { class: "hint", text: "Opsional. Biarkan kosong kalau mau review dulu di halaman video." }),
-    h(
-      "div",
-      { class: "row wrap" },
-      PLATFORMS.map((platform) => {
-        const id = uid("pub");
-        const enabled = connected.has(platform);
-        return h(
-          "label",
-          { class: ["check", !enabled && "is-disabled"], for: id },
-          h("input", {
-            type: "checkbox",
-            id,
-            disabled: !enabled,
-            checked: draft.publish.includes(platform),
-            onchange: (event) => {
-              draft.publish = event.target.checked
-                ? [...draft.publish, platform]
-                : draft.publish.filter((p) => p !== platform);
-              renderPublishWarn();
-            },
-          }),
-          PLATFORM_LABEL[platform],
-          !enabled && h("span", { class: "small muted", text: " (belum terhubung)" }),
-        );
-      }),
-    ),
-    connected.size < PLATFORMS.length && h("p", { class: "hint" }, "Platform yang belum terhubung bisa disambungkan di ", h("a", { href: "#/akun", text: "Akun" }), "."),
-    connected.has("tiktok") && h("p", { class: "hint", text: "TikTok: video masuk sebagai draft di inbox; caption ditempel manual di aplikasi." }),
-    publishWarn,
-  );
 
   // ---------- submit ----------
   const formError = h("div");
-  const submitBtn = h("button", { type: "submit", class: "btn btn-primary btn-lg" }, icon("zap"), "Mulai bikin video");
+  const submitBtn = h("button", { type: "submit", class: "btn btn-primary btn-lg" }, icon("file"), "Tulis naskah");
   const form = h(
     "form",
     { class: "form card", novalidate: true },
     ideaField,
     h("div", { class: "field" }, h("span", { class: "label", text: "Jenis" }), kindGroup),
     brandBox,
-    h("fieldset", { class: "fieldset" }, h("legend", { text: "Engine" }), engineGroup),
     h("div", { class: "grid-2" }, field("Referensi gaya", refSelect, "Opsional: tiru gaya video yang sudah ada."), field("Tema", themeSelect)),
-    h("div", { class: "grid-2" }, research.el, voice.el),
-    publishGroup,
+    h("div", { class: "grid-2" }, research.el),
     formError,
-    h("div", { class: "row" }, submitBtn),
+    h("div", { class: "row wrap" }, submitBtn),
+    h(
+      "p",
+      { class: "hint" },
+      "Claude butuh beberapa menit untuk menulis naskahnya. Setelah jadi, naskah terbuka di editor (langkah 2 dari 2): di sana kamu bisa merapikannya, lalu memilih engine, voiceover, dan posting sebelum ",
+      h("strong", { text: "Buat video" }),
+      ".",
+    ),
   );
 
   form.addEventListener("submit", async (event) => {
@@ -415,18 +326,15 @@ export async function render(root, ctx) {
     }
     submitBtn.disabled = true;
     try {
-      const job = await api.post("/api/make", {
+      const job = await api.post("/api/drafts", {
         idea,
         brand: isBrand ? draft.brand : null,
-        engine: draft.engine,
         refId: draft.refId || null,
         theme: draft.theme || null,
         research: draft.research,
-        voice: draft.voice,
-        publish: draft.publish,
       });
-      Object.assign(draft, { idea: "", anglesJobId: null, angles: null, hint: "", publish: [] });
-      toast("Produksi video dimulai.", "ok");
+      Object.assign(draft, { idea: "", anglesJobId: null, angles: null, hint: "" });
+      toast("Claude mulai menulis naskah.", "ok");
       ctx.navigate(`#/proses/${encodeURIComponent(job.id)}`);
     } catch (error) {
       mount(formError, errorBox(error));
@@ -437,8 +345,7 @@ export async function render(root, ctx) {
   renderKind();
   renderBrandSelect();
   renderAngles();
-  renderPublishWarn();
-  mount(root, pageHeader("Buat video", "Tulis idenya, sisanya dikerjakan otomatis."), form);
+  mount(root, pageHeader(TITLE, SUBTITLE), form);
 }
 
 /** Form inline "Brand baru" → POST /api/brands. */
@@ -517,7 +424,7 @@ function newBrandForm({ onCancel, onCreated }) {
       class: "subcard",
       role: "group",
       "aria-label": "Brand baru",
-      // Form ini ada di dalam form utama: Enter jangan sampai memulai produksi video.
+      // Form ini ada di dalam form utama: Enter jangan sampai memulai penulisan naskah.
       onkeydown: (event) => {
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();

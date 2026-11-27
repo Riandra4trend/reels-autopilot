@@ -1,11 +1,10 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { type AutomaticSpeechRecognitionPipeline, env, pipeline } from "@huggingface/transformers";
-import { ffmpeg } from "../../core/ffmpeg";
 import { log } from "../../core/log";
 import { paths } from "../../core/paths";
 import { normalizeWord } from "../../shared/beats";
+import { ANALYSIS_RATE as SAMPLE_RATE, decodeMono16k } from "./audio";
 import type { NarrationToken, TokenTime } from "./narration";
 
 /**
@@ -17,7 +16,6 @@ import type { NarrationToken, TokenTime } from "./narration";
 export type HeardWord = { text: string; startMs: number; endMs: number };
 
 const MODEL = "onnx-community/whisper-small_timestamped";
-const SAMPLE_RATE = 16_000;
 const GAP_COST = 0.7;
 /**
  * Timestamp kata model ini konsisten terlambat dari ucapan sebenarnya. Diukur terhadap timing asli Edge TTS pada
@@ -53,30 +51,6 @@ function loadTranscriber(): Promise<AutomaticSpeechRecognitionPipeline> {
     });
   }
   return transcriber;
-}
-
-/** Decode ke PCM 16 kHz mono. ffmpeg bawaan Remotion tidak punya muxer PCM mentah, jadi lewat WAV sementara. */
-async function decodeMono16k(file: string): Promise<Float32Array> {
-  const wav = path.join(os.tmpdir(), `reels-align-${process.pid}-${Date.now()}.wav`);
-  try {
-    await ffmpeg(["-y", "-i", file, "-ac", "1", "-ar", String(SAMPLE_RATE), "-c:a", "pcm_s16le", wav]);
-    const bytes = fs.readFileSync(wav);
-    // Chunk RIFF: 4 byte id + 4 byte ukuran; data audio ada di chunk "data".
-    let offset = 12;
-    while (offset + 8 <= bytes.length && bytes.toString("ascii", offset, offset + 4) !== "data") {
-      const size = bytes.readUInt32LE(offset + 4);
-      offset += 8 + size + (size % 2);
-    }
-    if (offset + 8 > bytes.length) throw new Error(`Audio narasi tidak bisa di-decode: ${file}`);
-    const start = offset + 8;
-    // Ukuran chunk bisa 0xFFFFFFFF saat ffmpeg menulis streaming; pakai sisa file.
-    const length = Math.min(bytes.readUInt32LE(offset + 4), bytes.length - start) >> 1;
-    const samples = new Float32Array(length);
-    for (let i = 0; i < length; i++) samples[i] = bytes.readInt16LE(start + i * 2) / 32768;
-    return samples;
-  } finally {
-    fs.rmSync(wav, { force: true });
-  }
 }
 
 /**

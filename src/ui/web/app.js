@@ -8,6 +8,7 @@ import { errorBox, h, icon, JOB_KIND_LABEL, mount, PLATFORM_LABEL, spinner, toas
 const NAV = [
   { key: "videos", href: "#/", label: "Video", icon: "video" },
   { key: "create", href: "#/buat", label: "Buat video", icon: "plus" },
+  { key: "naskah", href: "#/naskah", label: "Naskah", icon: "file" },
   { key: "jobs", href: "#/proses", label: "Proses", icon: "activity" },
   { key: "autopilot", href: "#/autopilot", label: "Autopilot", icon: "zap" },
   { key: "accounts", href: "#/akun", label: "Akun", icon: "link" },
@@ -19,6 +20,10 @@ const ROUTES = [
   [/^\/?$/, "videos", "videos"],
   [/^\/video\/([^/]+)\/?$/, "video", "videos"],
   [/^\/buat\/?$/, "create", "create"],
+  [/^\/naskah\/?$/, "scripts", "naskah"],
+  [/^\/naskah\/([^/]+)\/?$/, "script", "naskah"],
+  [/^\/naskah\/([^/]+)\/suara\/?$/, "narration", "naskah"],
+  [/^\/naskah\/([^/]+)\/video\/?$/, "produce", "naskah"],
   [/^\/proses\/?$/, "jobs", "jobs"],
   [/^\/proses\/([^/]+)\/?$/, "job", "jobs"],
   [/^\/autopilot\/?$/, "autopilot", "autopilot"],
@@ -165,11 +170,17 @@ function onJobEvent(job) {
 
 function notifyJobEnd(job) {
   const kind = JOB_KIND_LABEL[job.kind] ?? job.kind;
-  const videoId = job.result && typeof job.result === "object" ? (job.result.videoId ?? job.videoId) : job.videoId;
+  const result = job.result && typeof job.result === "object" ? job.result : null;
+  const videoId = result ? (result.videoId ?? job.videoId) : job.videoId;
+  const draftId = result?.draftId ?? job.draftId;
   const action =
-    job.state === "done" && videoId && job.kind !== "publish"
-      ? { label: "Lihat video", href: `#/video/${encodeURIComponent(videoId)}` }
-      : { label: "Lihat proses", href: `#/proses/${encodeURIComponent(job.id)}` };
+    (job.kind === "take" || job.kind === "preview") && draftId
+      ? { label: "Buka tahap Suara", href: `#/naskah/${encodeURIComponent(draftId)}/suara` }
+      : job.state === "done" && result?.draftId
+        ? { label: "Buka naskah", href: `#/naskah/${encodeURIComponent(result.draftId)}` }
+        : job.state === "done" && videoId && job.kind !== "publish"
+          ? { label: "Lihat video", href: `#/video/${encodeURIComponent(videoId)}` }
+          : { label: "Lihat proses", href: `#/proses/${encodeURIComponent(job.id)}` };
   if (job.state === "done") toast(`${kind} selesai: ${job.title}`, "ok", action);
   else if (job.state === "failed") toast(`${kind} gagal: ${job.title}${job.error ? `\n${job.error}` : ""}`, "err", action);
   else toast(`${kind} dibatalkan: ${job.title}`, "info", action);
@@ -225,6 +236,17 @@ function connectEvents() {
     emit("log", data);
   });
   source.addEventListener("videos", () => emit("videos"));
+  source.addEventListener("drafts", () => emit("drafts"));
+  // Suara default bisa berubah → label suara di meta ikut diperbarui untuk halaman berikutnya.
+  source.addEventListener("voices", () => {
+    api
+      .get("/api/meta")
+      .then((meta) => {
+        store.meta = meta;
+      })
+      .catch(() => {});
+    emit("voices");
+  });
   source.addEventListener("connections", () => {
     loadConnections();
     emit("connections");

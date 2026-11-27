@@ -13,9 +13,13 @@ export const paths = {
   youtubeAuth: path.join(ROOT, "data", "youtube.json"),
   tiktokAuth: path.join(ROOT, "data", "tiktok.json"),
   autopilotLock: path.join(ROOT, "data", "autopilot.lock"),
+  /** Naskah hasil langkah 1 (Claude) yang bisa diedit sebelum dijadikan video: data/drafts/<id>.json. */
+  drafts: path.join(ROOT, "data", "drafts"),
   /** Cache model Whisper (penyelarasan kata untuk provider suara tanpa timing). */
   models: path.join(ROOT, "data", "models"),
   output: path.join(ROOT, "output"),
+  /** Slogan penutup tetap (ajakan follow yang direkam sekali, dipakai di semua video): data/slogan. */
+  slogan: path.join(ROOT, "data", "slogan"),
   logs: path.join(ROOT, "logs"),
   brands: path.join(ROOT, "brands"),
   ideasQueue: path.join(ROOT, "content", "ideas.txt"),

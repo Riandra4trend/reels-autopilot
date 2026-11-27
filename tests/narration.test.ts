@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { alignWords } from "../src/pipeline/voice/align";
 import { spansFromBoundaries } from "../src/pipeline/voice/edge";
 import { spansFromAlignment } from "../src/pipeline/voice/elevenlabs";
-import { emphasize } from "../src/pipeline/voice/index";
 import { buildNarration, fillMissingTimes, segmentScenes, timesFromSpans } from "../src/pipeline/voice/narration";
+import { emphasize } from "../src/pipeline/voice/text";
 
 const boundary = (text: string, startMs: number, endMs: number) => ({
   Type: "WordBoundary",

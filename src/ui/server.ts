@@ -10,6 +10,7 @@ import { finishTikTokAuth, startTikTokAuth } from "../tiktok";
 import { finishYouTubeAuth, startYouTubeAuth } from "../youtube";
 import { HttpError, resolveInside, sendFile, sendJson } from "./http";
 import { cancelAllJobs, uiEvents } from "./jobs";
+import { previewAudioPath, sloganAudioPath, takeAudioPath } from "./narration-api";
 import { handleApi, redirectUri, requireBrand, requireVideo } from "./routes";
 
 type OAuthPlatform = "youtube" | "tiktok";
@@ -80,7 +81,7 @@ function streamEvents(req: IncomingMessage, res: ServerResponse): void {
   });
   res.write("retry: 3000\n\n");
   const listeners = Object.fromEntries(
-    ["job", "log", "videos", "connections"].map((event) => [
+    ["job", "log", "videos", "drafts", "voices", "connections"].map((event) => [
       event,
       (data: unknown) => {
         if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -95,9 +96,24 @@ function streamEvents(req: IncomingMessage, res: ServerResponse): void {
   });
 }
 
-/** File statis selain /api: media video, logo brand, halaman audisi suara, OAuth, dan file dashboard. */
+/** File statis selain /api: media video & narasi, logo brand, halaman audisi suara, OAuth, dan file dashboard. */
 async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL, port: number): Promise<void> {
   const { pathname } = url;
+  const take = /^\/media\/drafts\/([^/]+)\/takes\/([^/]+)\/narration\.wav$/.exec(pathname);
+  if (take) {
+    sendFile(req, res, takeAudioPath(decodeURIComponent(take[1]), take[2]));
+    return;
+  }
+  const preview = /^\/media\/drafts\/([^/]+)\/previews\/([^/]+)$/.exec(pathname);
+  if (preview) {
+    sendFile(req, res, previewAudioPath(decodeURIComponent(preview[1]), preview[2]));
+    return;
+  }
+  const slogan = /^\/media\/slogan\/([^/]+)$/.exec(pathname);
+  if (slogan) {
+    sendFile(req, res, sloganAudioPath(slogan[1]));
+    return;
+  }
   const media = /^\/media\/([^/]+)\/(video\.mp4|cover\.jpg)$/.exec(pathname);
   if (media) {
     const record = requireVideo(decodeURIComponent(media[1]));

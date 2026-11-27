@@ -1,128 +1,168 @@
 import fs from "node:fs";
 import path from "node:path";
-import { ALL_FORMATS, FilePathSource, Input } from "mediabunny";
 import type { AppConfig } from "../../core/config";
 import { log } from "../../core/log";
+import { paths } from "../../core/paths";
 import type { SceneTiming } from "../../shared/script-schema";
-import { alignNarration } from "./align";
-import { synthesizeEdge } from "./edge";
-import { synthesizeElevenLabs } from "./elevenlabs";
-import { synthesizeGemini } from "./gemini";
-import { buildNarration, fillMissingTimes, segmentScenes, timesFromSpans } from "./narration";
-import { resolveVoiceProvider, type Synthesis, type VoiceProviderId, voiceLabel } from "./provider";
+import { measureLoudness } from "../loudness";
+import { joinAudio, type NarrationPart, speechBounds } from "./audio";
+import { choiceLabel, type VoiceChoice, voiceChoiceFor } from "./choice";
+import { buildNarration, segmentScenes, type TimedSpan, type TokenTime } from "./narration";
+import { lockedSlogan, sloganFile } from "./slogan";
+import { type Synthesizer, synthesize, tokenTimes } from "./synthesize";
+import { emphasize, type NarrationText } from "./text";
 
 export type SceneVoice = NonNullable<SceneTiming["voice"]>;
 
-export type Narration = {
-  provider: VoiceProviderId;
+export type RecordedNarration = {
+  /** Suara yang benar-benar dipakai (Edge kalau provider pilihan gagal dan cadangan diizinkan). */
+  choice: VoiceChoice;
   label: string;
+  durationMs: number;
   /** Satu segmen per scene, semuanya menunjuk file narasi yang sama. */
   voices: SceneVoice[];
-  /** Terisi kalau provider pilihan "auto" gagal dan narasi dibuat dengan Edge. */
+  /** Terisi kalau narasi terpaksa dibuat dengan Edge. */
   fallbackReason: string | null;
+  /** tetap = slogan terkunci dipasang; baru = ajakan follow direkam untuk narasi ini; null = tanpa ajakan follow. */
+  slogan: "tetap" | "baru" | null;
 };
 
-/** Minimal sekian kata harus punya timing dari provider; kurang dari itu timing diambil ulang lewat Whisper. */
-const MIN_TIMED_RATIO = 0.6;
+export type RecordNarrationInput = {
+  text: NarrationText;
+  choice: VoiceChoice;
+  /** true = kalau provider gagal, narasi dibuat dengan Edge (autopilot); false = error apa adanya (tahap Suara). */
+  fallback: boolean;
+  /** File WAV hasil (absolut). */
+  outFile: string;
+  /** Path file itu di props render (relatif publicDir), mis. "voice/narration.wav". */
+  src: string;
+  config: AppConfig;
+  sloganDir?: string;
+};
 
-/** Simbol yang sering terbaca aneh oleh TTS. Claude sudah diminta menghindarinya; ini jaring pengaman. */
-export function speakable(text: string, language: "id" | "en"): string {
-  return text
-    .replace(/(\d)\s*%/g, `$1${language === "id" ? " persen" : " percent"}`)
-    .replace(/\s*&\s*/g, language === "id" ? " dan " : " and ")
-    .replace(/[#*_~`<>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+/** Jeda antara kalimat penutup dan ajakan follow, sama untuk setiap video supaya ritme slogannya selalu sama. */
+const CTA_GAP_MS = 400;
+/** Hening sebelum kata pertama dipangkas sampai sekian supaya kalimat pembuka langsung terdengar. */
+const BODY_LEAD_MS = 150;
+/** Penyesuaian kenyaringan klip penutup terhadap badan narasi dibatasi segini. */
+const MAX_GAIN_DB = 12;
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+type Part = NarrationPart & { times: TokenTime[] };
 
-/**
- * Tulis kata/frasa kunci dengan huruf kapital: Gemini TTS memberi tekanan pada kata kapital, jadi nadanya naik di kata
- * penting seperti narator patokan. Hanya kata utuh yang diubah; frasa terpanjang didahulukan.
- */
-export function emphasize(text: string, keywords: readonly string[]): string {
-  let result = text;
-  for (const keyword of [...keywords].sort((a, b) => b.length - a.length)) {
-    const phrase = keyword.trim();
-    if (!phrase) continue;
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(phrase)}(?![\\p{L}\\p{N}])`, "giu");
-    result = result.replace(pattern, (match) => match.toLocaleUpperCase("id"));
-  }
-  return result;
-}
-
-async function audioDurationMs(file: string): Promise<number> {
-  const input = new Input({ formats: ALL_FORMATS, source: new FilePathSource(file) });
-  try {
-    return Math.round((await input.computeDuration()) * 1000);
-  } finally {
-    input.dispose();
-  }
-}
-
-function synthesizeWith(provider: VoiceProviderId, text: string, dir: string, config: AppConfig): Promise<Synthesis> {
-  if (provider === "elevenlabs") return synthesizeElevenLabs(text, dir, config);
-  if (provider === "gemini") return synthesizeGemini(text, dir, config);
-  return synthesizeEdge(text, dir, config);
-}
-
-/**
- * Bacakan seluruh narasi dalam satu take ke `<publicDir>/voice/audio.*`, lalu potong per scene berikut timing kata
- * (relatif ke awal segmen scene). Dengan provider "auto", kegagalan provider cloud jatuh ke Edge dan dicatat di
- * `fallbackReason`; provider yang dipilih eksplisit melempar error apa adanya.
- * `keywords` (per scene) diberi tekanan saat dibacakan Gemini; caption tetap memakai teks asli.
- */
-export async function narrate(
-  sceneTexts: string[],
-  publicDir: string,
-  config: AppConfig,
-  keywords: ReadonlyArray<readonly string[]> = [],
-): Promise<Narration> {
-  const dir = path.join(publicDir, "voice");
-  fs.mkdirSync(dir, { recursive: true });
-  const language = config.account.language;
-  const spoken = sceneTexts.map((sceneText) => speakable(sceneText, language));
-  const { text, tokens } = buildNarration(spoken);
-  if (tokens.length === 0) throw new Error("Narasi kosong.");
+/** Badan narasi (semua scene, scene terakhir sampai kalimat penutup) dalam satu take. */
+async function bodyPart(text: NarrationText, choice: VoiceChoice, dir: string, config: AppConfig, synth: Synthesizer): Promise<Part | null> {
+  const { text: plain, tokens } = buildNarration(text.scenes);
+  if (tokens.length === 0) return null;
   // Gemini tidak memberi timing per karakter (diselaraskan Whisper), jadi teksnya boleh beda huruf besar-kecil.
-  const geminiText = config.voice.gemini.emphasis
-    ? buildNarration(spoken.map((sceneText, index) => emphasize(sceneText, keywords[index] ?? []))).text
-    : text;
-
-  let provider = resolveVoiceProvider(config);
-  if (config.voice.provider === "auto" && process.env.ELEVENLABS_API_KEY && !config.voice.elevenlabs.voiceId) {
-    log.warn("ELEVENLABS_API_KEY sudah ada tapi suaranya belum dipilih (voice.elevenlabs.voiceId), jadi ElevenLabs dilewati. Bandingkan dulu: npm run voice");
-  }
-  let fallbackReason: string | null = null;
-  let synthesis: Synthesis;
-  log.step(`Voiceover (${voiceLabel(provider, config)})...`);
-  try {
-    synthesis = await synthesizeWith(provider, provider === "gemini" ? geminiText : text, dir, config);
-  } catch (error) {
-    if (config.voice.provider !== "auto" || provider === "edge") throw error;
-    fallbackReason = (error as Error).message;
-    log.warn(`${fallbackReason} — narasi dibuat dengan Edge TTS.`);
-    provider = "edge";
-    synthesis = await synthesizeEdge(text, dir, config);
-  }
-
+  const spoken =
+    choice.provider === "gemini" && choice.emphasis
+      ? buildNarration(text.scenes.map((scene, index) => emphasize(scene, text.keywords[index] ?? []))).text
+      : plain;
+  log.step(`Voiceover (${choiceLabel(choice)})...`);
+  const synthesis = await synth(choice, spoken, dir, config);
   const file = path.join(dir, synthesis.file);
-  const durationMs = await audioDurationMs(file);
-  if (durationMs <= 0) throw new Error("Audio narasi kosong.");
+  const bounds = await speechBounds(file, { leadMs: BODY_LEAD_MS });
+  const times = await tokenTimes(file, synthesis.spans, tokens, bounds.endMs, config.account.language);
+  return { file, startMs: bounds.startMs, endMs: bounds.endMs, gainDb: 0, times };
+}
 
-  let rough = synthesis.spans ? timesFromSpans(tokens, synthesis.spans) : await alignNarration(file, tokens, language);
-  const timedRatio = () => rough.filter(Boolean).length / tokens.length;
-  if (synthesis.spans && timedRatio() < MIN_TIMED_RATIO) rough = await alignNarration(file, tokens, language);
-  if (timedRatio() < MIN_TIMED_RATIO) {
-    throw new Error(`Timing kata tidak bisa ditentukan (hanya ${Math.round(timedRatio() * 100)}% kata dikenali).`);
+/** Ajakan follow: slogan terkunci untuk suara ini kalau ada, selain itu direkam sekarang. */
+async function ctaPart(
+  text: string,
+  choice: VoiceChoice,
+  dir: string,
+  config: AppConfig,
+  sloganDir: string,
+  synth: Synthesizer,
+): Promise<{ part: Part; slogan: "tetap" | "baru" }> {
+  const locked = lockedSlogan(choice, text, sloganDir);
+  let file: string;
+  let spans: TimedSpan[] | null = null;
+  if (locked) {
+    file = sloganFile(locked, sloganDir);
+    log.info("Penutup: slogan tetap (rekaman yang sama di setiap video).");
+  } else {
+    const synthesis = await synth(choice, text, dir, config);
+    file = path.join(dir, synthesis.file);
+    spans = synthesis.spans;
+    log.info("Penutup direkam untuk narasi ini (belum ada slogan tetap untuk suara ini).");
   }
+  const bounds = await speechBounds(file, { leadMs: 30, tailMs: 250 });
+  const times = locked
+    ? locked.words
+    : await tokenTimes(file, spans, buildNarration([text]).tokens, bounds.endMs, config.account.language);
+  return { part: { file, startMs: bounds.startMs, endMs: bounds.endMs, gainDb: 0, times }, slogan: locked ? "tetap" : "baru" };
+}
 
-  const times = fillMissingTimes(rough, durationMs);
-  return {
-    provider,
-    label: voiceLabel(provider, config),
-    voices: segmentScenes(tokens, times, sceneTexts.length, `voice/${synthesis.file}`, durationMs),
-    fallbackReason,
-  };
+/** Samakan kenyaringan klip penutup dengan badan narasi (rekaman terpisah bisa beda beberapa dB). */
+async function matchLoudness(body: Part, cta: Part): Promise<number> {
+  const [bodyLufs, ctaLufs] = await Promise.all([measureLoudness(body.file), measureLoudness(cta.file)]);
+  if (bodyLufs === null || ctaLufs === null) return 0;
+  return Math.max(-MAX_GAIN_DB, Math.min(MAX_GAIN_DB, bodyLufs - ctaLufs));
+}
+
+const shift = (times: TokenTime[], offsetMs: number, fromMs: number, toMs: number): TokenTime[] =>
+  times.map(({ startMs, endMs }) => {
+    const start = Math.min(toMs, Math.max(fromMs, startMs + offsetMs));
+    return { startMs: start, endMs: Math.min(toMs, Math.max(start, endMs + offsetMs)) };
+  });
+
+async function record(input: RecordNarrationInput, choice: VoiceChoice, synth: Synthesizer): Promise<Omit<RecordedNarration, "fallbackReason">> {
+  const { text, config, outFile, src } = input;
+  const work = `${outFile}.parts`;
+  fs.rmSync(work, { recursive: true, force: true });
+  fs.mkdirSync(work, { recursive: true });
+  try {
+    const body = await bodyPart(text, choice, path.join(work, "badan"), config, synth);
+    const cta = text.cta
+      ? await ctaPart(text.cta, choice, path.join(work, "penutup"), config, input.sloganDir ?? paths.slogan, synth)
+      : null;
+    if (!body && !cta) throw new Error("Narasi kosong.");
+    if (body && cta) cta.part.gainDb = await matchLoudness(body, cta.part);
+
+    const parts = [body, cta?.part].filter((part): part is Part => Boolean(part));
+    const gapMs = body && cta ? CTA_GAP_MS : 0;
+    const durationMs = await joinAudio(parts, gapMs, outFile);
+
+    // Posisi tiap potongan di file gabungan: badan mulai di 0, penutup sesudah jeda.
+    const times: TokenTime[] = [];
+    let cursor = 0;
+    for (const [index, part] of parts.entries()) {
+      const at = cursor + (index > 0 ? gapMs : 0);
+      const length = part.endMs - part.startMs;
+      times.push(...shift(part.times, at - part.startMs, at, at + length));
+      cursor = at + length;
+    }
+    // Token lengkap = badan + ajakan follow di scene terakhir, urutannya sama dengan `times`.
+    const scenes = text.cta ? [...text.scenes.slice(0, -1), [text.scenes.at(-1), text.cta].filter(Boolean).join(" ")] : text.scenes;
+    const { tokens } = buildNarration(scenes);
+    if (tokens.length !== times.length) throw new Error(`Timing narasi tidak lengkap (${times.length} dari ${tokens.length} kata).`);
+    return {
+      choice,
+      label: choiceLabel(choice),
+      durationMs,
+      voices: segmentScenes(tokens, times, text.scenes.length, src, durationMs),
+      slogan: cta?.slogan ?? null,
+    };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Rekam narasi satu video ke `outFile`: seluruh badan narasi dibacakan dalam satu take (intonasi menyambung), lalu
+ * ajakan follow dipasang sesudah jeda tetap — dari slogan terkunci kalau ada, jadi bunyinya sama di setiap video.
+ * Hasilnya dipotong per scene beserta timing kata (relatif ke awal segmen scene).
+ */
+export async function recordNarration(input: RecordNarrationInput, synth: Synthesizer = synthesize): Promise<RecordedNarration> {
+  try {
+    return { ...(await record(input, input.choice, synth)), fallbackReason: null };
+  } catch (error) {
+    if (!input.fallback || input.choice.provider === "edge") throw error;
+    const reason = (error as Error).message;
+    log.warn(`${reason} — narasi dibuat dengan Edge TTS.`);
+    const edge = voiceChoiceFor(input.config, "edge");
+    if (!edge) throw error;
+    return { ...(await record(input, edge, synth)), fallbackReason: reason };
+  }
 }

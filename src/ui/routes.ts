@@ -14,27 +14,24 @@ import { graphEnv } from "../instagram/graph";
 import { buildAuth } from "../instagram/setup";
 import { checkConnection, connectedAccount, connectedPlatforms, disconnect, isConnected } from "../pipeline/accounts";
 import { type BrandProfile, BrandProfileSchema, listBrands, loadBrand, resolveBrandLogo, saveBrand } from "../pipeline/brands";
+import { ctaLine, followCardText } from "../pipeline/cta";
+import { deleteDraft, listDrafts, loadDraft, type ScriptDraft, saveDraft } from "../pipeline/drafts";
 import { loadHistory, type VideoRecord } from "../pipeline/history";
 import { loadProps } from "../pipeline/produce";
 import { readCaption, refreshTikTokPost, youtubeTitle } from "../pipeline/publish";
-import { resolveVoiceProvider, voiceLabel } from "../pipeline/voice/provider";
-import { THEME_IDS } from "../shared/script-schema";
+import { checkScript, scriptStats } from "../pipeline/script";
+import { voiceLabel } from "../pipeline/voice/choice";
+import { resolveVoiceProvider } from "../pipeline/voice/provider";
+import { SFX_IDS } from "../shared/constants";
+import { THEME_IDS, VideoScriptSchema } from "../shared/script-schema";
 import { YOUTUBE_TITLE_MAX } from "../youtube";
-import { HttpError, readJsonBody } from "./http";
-import { activeJobFor, cancelJob, getJob, listJobs, startCliJob, startCommandJob, uiEvents } from "./jobs";
-
-type Context = { req: IncomingMessage; url: URL; params: string[]; port: number };
-type Route = [method: string, pattern: RegExp, handler: (ctx: Context) => unknown];
+import { HttpError, parseBody, readJsonBody, type Route } from "./http";
+import { activeJobFor, activeJobForDraft, cancelJob, getJob, listJobs, startCliJob, startCommandJob, uiEvents } from "./jobs";
+import { draftNarrationSummary, narrationRoutes, readyTakeProblem, requireDraft, requireDraftIdle } from "./narration-api";
 
 const ENGINE = z.enum(["agent", "template"]);
 const PLATFORM = z.enum(PLATFORMS);
 const HEX = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Warna harus #RRGGBB");
-
-async function parseBody<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
-  const parsed = schema.safeParse(await readJsonBody(req));
-  if (!parsed.success) throw new HttpError(400, `Data tidak valid:\n${z.prettifyError(parsed.error)}`);
-  return parsed.data;
-}
 
 /** OAuth redirect URI yang didaftarkan di Google/TikTok; port-nya mengikuti dashboard. */
 export function redirectUri(platform: "youtube" | "tiktok", port: number): string {
@@ -133,6 +130,46 @@ export function requireBrand(slug: string): BrandProfile {
   }
 }
 
+function brandName(slug: string | null): string | null {
+  if (!slug) return null;
+  try {
+    return loadBrand(slug).name;
+  } catch {
+    return null;
+  }
+}
+
+function draftSummary(draft: ScriptDraft, config: AppConfig) {
+  const check = checkScript(draft.script, draft.brand !== null, config);
+  return {
+    id: draft.id,
+    idea: draft.idea,
+    title: draft.script.title,
+    brand: draft.brand,
+    brandName: brandName(draft.brand),
+    createdAt: draft.createdAt,
+    updatedAt: draft.updatedAt,
+    scenes: draft.script.scenes.length,
+    stats: scriptStats(draft.script, config),
+    errors: check.errors.length,
+    warnings: check.warnings.length,
+    narration: draftNarrationSummary(draft, config),
+    activeJobId: activeJobForDraft(draft.id)?.id ?? null,
+  };
+}
+
+function draftDetail(draft: ScriptDraft, config: AppConfig = loadConfig()) {
+  return {
+    ...draft,
+    brandName: brandName(draft.brand),
+    check: checkScript(draft.script, draft.brand !== null, config),
+    stats: scriptStats(draft.script, config),
+    cta: { spoken: ctaLine(config, true), card: followCardText(config), handle: config.account.handle },
+    narration: draftNarrationSummary(draft, config),
+    activeJobId: activeJobForDraft(draft.id)?.id ?? null,
+  };
+}
+
 const CREDENTIAL_KEYS: Record<Platform, string[]> = {
   instagram: ["META_APP_ID", "META_APP_SECRET"],
   youtube: ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET"],
@@ -222,6 +259,7 @@ function meta(port: number) {
     language: config.account.language,
     port,
     themes: THEME_IDS,
+    sounds: SFX_IDS,
     platforms: PLATFORMS.map((id) => ({ id, label: PLATFORM_LABEL[id] })),
     defaults: {
       engine: config.video.engine,
@@ -348,36 +386,84 @@ async function brandAngles(req: IncomingMessage, slug: string) {
   });
 }
 
-async function make(req: IncomingMessage) {
+/** Langkah 1: ide -> naskah (Claude) sebagai job; hasilnya { draftId }. */
+async function writeDraftJob(req: IncomingMessage) {
   const body = await parseBody(
     req,
     z.object({
       idea: z.string().max(5000).default(""),
       brand: z.string().nullable().default(null),
-      engine: ENGINE.nullable().default(null),
       refId: z.string().nullable().default(null),
       theme: z.enum(THEME_IDS).nullable().default(null),
       research: z.boolean().nullable().default(null),
-      voice: z.boolean().nullable().default(null),
-      publish: z.array(PLATFORM).default([]),
     }),
   );
   const idea = body.idea.trim();
   const brand = body.brand ? requireBrand(body.brand) : null;
   if (!idea && !brand) throw new HttpError(400, "Tulis idenya dulu (atau pilih brand supaya Claude yang memilih angle).");
   if (body.refId) requireVideo(body.refId);
-  requireConnected(body.publish);
-  const args = ["make"];
+  const args = ["script"];
   if (body.brand) args.push("--brand", body.brand);
   if (body.refId) args.push("--ref", body.refId);
   if (body.theme) args.push("--theme", body.theme);
-  if (body.engine) args.push("--engine", body.engine);
   if (body.research !== null) args.push(body.research ? "--research" : "--no-research");
-  if (body.voice !== null) args.push(body.voice ? "--voice" : "--no-voice");
-  if (body.publish.length > 0) args.push("--upload", "--to", body.publish.join(","));
   if (idea) args.push("--", idea);
   const label = idea.split("\n")[0].slice(0, 80) || `angle pilihan Claude untuk ${brand?.name}`;
-  return startCliJob({ kind: "make", title: `Bikin video: ${label}`, args });
+  return startCliJob({ kind: "script", title: `Tulis naskah: ${label}`, args });
+}
+
+async function saveDraftScript(req: IncomingMessage, id: string) {
+  const draft = requireDraft(id);
+  requireDraftIdle(draft);
+  const { script } = await parseBody(req, z.object({ script: VideoScriptSchema }));
+  const updated: ScriptDraft = { ...draft, script, updatedAt: new Date().toISOString() };
+  saveDraft(updated);
+  uiEvents.emit("drafts", {});
+  return draftDetail(updated);
+}
+
+function removeDraft(id: string) {
+  const draft = requireDraft(id);
+  requireDraftIdle(draft);
+  deleteDraft(draft.id);
+  uiEvents.emit("drafts", {});
+  return { ok: true };
+}
+
+/** Tahap 3: naskah + take narasi pilihan -> video sebagai job; hasilnya { videoId }, naskahnya dihapus kalau berhasil. */
+async function makeFromDraft(req: IncomingMessage, id: string) {
+  const draft = requireDraft(id);
+  const body = await parseBody(
+    req,
+    z.object({
+      engine: ENGINE.nullable().default(null),
+      voice: z.boolean().nullable().default(null),
+      publish: z.array(PLATFORM).default([]),
+    }),
+  );
+  const config = loadConfig();
+  const { errors } = checkScript(draft.script, draft.brand !== null, config);
+  if (errors.length > 0) {
+    throw new HttpError(400, `Naskah belum bisa dibuat jadi video:\n${errors.map((issue) => `- ${issue.message}`).join("\n")}`);
+  }
+  const narrationProblem = (body.voice ?? config.voice.enabled) ? readyTakeProblem(draft, config) : null;
+  if (narrationProblem) throw new HttpError(400, narrationProblem);
+  if (draft.brand) {
+    try {
+      loadBrand(draft.brand);
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message);
+    }
+  }
+  if (loadHistory().some((record) => record.id === draft.id)) {
+    throw new HttpError(409, `Naskah ini sudah jadi video "${draft.id}".`);
+  }
+  requireConnected(body.publish);
+  const args = ["make", "--draft", draft.id];
+  if (body.engine) args.push("--engine", body.engine);
+  if (body.voice !== null) args.push(body.voice ? "--voice" : "--no-voice");
+  if (body.publish.length > 0) args.push("--upload", "--to", body.publish.join(","));
+  return startCliJob({ kind: "make", title: `Bikin video: ${draft.script.title}`, draftId: draft.id, videoId: null, args });
 }
 
 async function autopilot(req: IncomingMessage) {
@@ -486,6 +572,7 @@ async function useVoice(req: IncomingMessage) {
   } catch (error) {
     throw new HttpError(400, (error as Error).message);
   }
+  uiEvents.emit("voices", {});
   return { label: voiceInfo().label };
 }
 
@@ -527,7 +614,19 @@ const ROUTES: Route[] = [
   ["GET", /^\/api\/brands$/, () => listBrands().map(({ slug, profile }) => brandJson(slug, profile))],
   ["POST", /^\/api\/brands$/, ({ req }) => createBrand(req)],
   ["POST", /^\/api\/brands\/([^/]+)\/angles$/, ({ req, params }) => brandAngles(req, params[0])],
-  ["POST", /^\/api\/make$/, ({ req }) => make(req)],
+  [
+    "GET",
+    /^\/api\/drafts$/,
+    () => {
+      const config = loadConfig();
+      return listDrafts().map((draft) => draftSummary(draft, config));
+    },
+  ],
+  ["POST", /^\/api\/drafts$/, ({ req }) => writeDraftJob(req)],
+  ["GET", /^\/api\/drafts\/([^/]+)$/, ({ params }) => draftDetail(requireDraft(params[0]))],
+  ["PUT", /^\/api\/drafts\/([^/]+)$/, ({ req, params }) => saveDraftScript(req, params[0])],
+  ["DELETE", /^\/api\/drafts\/([^/]+)$/, ({ params }) => removeDraft(params[0])],
+  ["POST", /^\/api\/drafts\/([^/]+)\/make$/, ({ req, params }) => makeFromDraft(req, params[0])],
   ["POST", /^\/api\/autopilot$/, ({ req }) => autopilot(req)],
   ["GET", /^\/api\/ideas$/, () => ({ text: fs.existsSync(paths.ideasQueue) ? fs.readFileSync(paths.ideasQueue, "utf8") : "" })],
   ["PUT", /^\/api\/ideas$/, ({ req }) => saveIdeas(req)],
@@ -563,6 +662,7 @@ const ROUTES: Route[] = [
   ["POST", /^\/api\/voice\/choose$/, ({ req }) => useVoice(req)],
   ["POST", /^\/api\/schedule\/install$/, () => schedule("install")],
   ["POST", /^\/api\/schedule\/remove$/, () => schedule("remove")],
+  ...narrationRoutes,
 ];
 
 export async function handleApi(method: string, url: URL, req: IncomingMessage, port: number): Promise<unknown> {

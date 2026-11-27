@@ -8,13 +8,27 @@ import type { LogEntry, LogLevel } from "../core/log";
 import { paths } from "../core/paths";
 import { HttpError } from "./http";
 
-export type JobKind = "make" | "autopilot" | "publish" | "rerender" | "revoice" | "angles" | "voice" | "schedule";
+export type JobKind =
+  | "script"
+  | "take"
+  | "preview"
+  | "slogan"
+  | "make"
+  | "autopilot"
+  | "publish"
+  | "rerender"
+  | "revoice"
+  | "angles"
+  | "voice"
+  | "schedule";
 
 export type Job = {
   id: string;
   kind: JobKind;
   title: string;
   videoId: string | null;
+  /** Naskah (data/drafts/<id>.json) yang sedang diproses job ini (rekam narasi, dijadikan video). */
+  draftId: string | null;
   state: "running" | "done" | "failed" | "canceled";
   startedAt: string;
   endedAt: string | null;
@@ -26,13 +40,22 @@ export type Job = {
 
 export type JobSummary = Omit<Job, "logs"> & { lastLog: LogEntry | null };
 
-/** Event dashboard: "job" (JobSummary), "log" ({ jobId, entry }), "videos" ({}), "connections" ({}). */
+/**
+ * Event dashboard: "job" (JobSummary), "log" ({ jobId, entry }), "videos" ({}), "drafts" ({}), "voices" ({}: slogan
+ * atau suara default berubah), "connections" ({}).
+ */
 export const uiEvents = new EventEmitter().setMaxListeners(200);
 
 /** Proses berat (Claude, TTS, render) dijalankan satu per satu supaya PC dan kuota Claude tidak kewalahan. */
-const HEAVY: Partial<Record<JobKind, true>> = { make: true, autopilot: true, rerender: true, revoice: true, voice: true };
+const HEAVY: Partial<Record<JobKind, true>> = { script: true, make: true, autopilot: true, rerender: true, revoice: true, voice: true };
+/** Job yang hanya boleh berjalan satu sekaligus (menulis file bersama, mis. kandidat slogan). */
+const SINGLETON: Partial<Record<JobKind, true>> = { slogan: true };
 /** Job yang mengubah riwayat video: daftar video di dashboard dimuat ulang setelah selesai. */
 const TOUCHES_VIDEOS: Partial<Record<JobKind, true>> = { make: true, autopilot: true, publish: true, rerender: true, revoice: true };
+/** Job yang mengubah naskah atau rekamannya (tulis naskah, take, cuplikan, jadi video): naskah dimuat ulang. */
+const TOUCHES_DRAFTS: Partial<Record<JobKind, true>> = { script: true, take: true, preview: true, make: true };
+/** Job yang mengubah slogan tetap. */
+const TOUCHES_VOICES: Partial<Record<JobKind, true>> = { slogan: true };
 const KEEP_JOBS = 50;
 const MAX_LOG_LINES = 5000;
 /** Format baris src/core/log.ts: "[12:34:56] STEP  pesan". */
@@ -67,6 +90,22 @@ export function activeJobFor(videoId: string): Job | null {
   return null;
 }
 
+/** Job yang sedang berjalan untuk naskah ini (naskah dikunci selama dijadikan video). */
+export function activeJobForDraft(draftId: string): Job | null {
+  for (const { job } of jobs.values()) {
+    if (job.state === "running" && job.draftId === draftId) return job;
+  }
+  return null;
+}
+
+/** Job jenis ini yang sedang berjalan (mis. rekam slogan). */
+export function activeJobOfKind(kind: JobKind): Job | null {
+  for (const { job } of jobs.values()) {
+    if (job.state === "running" && job.kind === kind) return job;
+  }
+  return null;
+}
+
 function addLog(job: Job, entry: LogEntry): void {
   job.logs.push(entry);
   if (job.logs.length > MAX_LOG_LINES) job.logs.splice(0, job.logs.length - MAX_LOG_LINES);
@@ -82,12 +121,14 @@ function parseLine(raw: string, fromStderr: boolean): LogEntry | null {
   return { time, level: fromStderr ? "warn" : "info", message: line };
 }
 
-function ensureNoConflict(kind: JobKind, videoId: string | null): void {
+function ensureNoConflict(kind: JobKind, videoId: string | null, draftId: string | null): void {
   for (const { job } of jobs.values()) {
     if (job.state !== "running") continue;
+    if (draftId && job.draftId === draftId) throw new HttpError(409, `Naskah ini sedang diproses: "${job.title}".`);
     if (HEAVY[kind] && HEAVY[job.kind]) {
       throw new HttpError(409, `Masih ada proses berat yang berjalan: "${job.title}". Tunggu selesai atau batalkan dulu.`);
     }
+    if (SINGLETON[kind] && job.kind === kind) throw new HttpError(409, `Proses yang sama masih berjalan: "${job.title}".`);
     if (videoId && job.videoId === videoId) throw new HttpError(409, `Video ini sedang diproses: "${job.title}".`);
   }
 }
@@ -117,6 +158,8 @@ function finish(entry: Entry, code: number | null, failure: string | null, resul
   entry.child = null;
   uiEvents.emit("job", summarize(job));
   if (TOUCHES_VIDEOS[job.kind]) uiEvents.emit("videos", {});
+  if (TOUCHES_DRAFTS[job.kind]) uiEvents.emit("drafts", {});
+  if (TOUCHES_VOICES[job.kind]) uiEvents.emit("voices", {});
 }
 
 function prune(): void {
@@ -124,16 +167,18 @@ function prune(): void {
   for (const entry of finished.slice(0, Math.max(0, jobs.size - KEEP_JOBS))) jobs.delete(entry.job.id);
 }
 
-type JobSpec = { kind: JobKind; title: string; videoId?: string | null };
+type JobSpec = { kind: JobKind; title: string; videoId?: string | null; draftId?: string | null };
 
 function startProcess(spec: JobSpec, command: string, args: string[], env: NodeJS.ProcessEnv, resultFile: string | null) {
   const videoId = spec.videoId ?? null;
-  ensureNoConflict(spec.kind, videoId);
+  const draftId = spec.draftId ?? null;
+  ensureNoConflict(spec.kind, videoId, draftId);
   const job: Job = {
     id: crypto.randomUUID(),
     kind: spec.kind,
     title: spec.title,
     videoId,
+    draftId,
     state: "running",
     startedAt: new Date().toISOString(),
     endedAt: null,

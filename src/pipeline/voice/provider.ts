@@ -21,10 +21,3 @@ export function resolveVoiceProvider(config: AppConfig): VoiceProviderId {
   if (process.env.GEMINI_API_KEY) return "gemini";
   return "edge";
 }
-
-export function voiceLabel(provider: VoiceProviderId, config: AppConfig): string {
-  const { edge, elevenlabs, gemini } = config.voice;
-  if (provider === "edge") return `Edge · ${edge.name}`;
-  if (provider === "elevenlabs") return `ElevenLabs · ${elevenlabs.model} · voice ${elevenlabs.voiceId ?? "(belum dipilih)"}`;
-  return `Gemini · ${gemini.model} · ${gemini.voice}`;
-}

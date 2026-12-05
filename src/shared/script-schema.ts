@@ -44,12 +44,12 @@ const beat = () => ({
     .string()
     .min(2)
     .max(44)
-    .describe('Judul babak (solusi/versi saat ini), mis. "Versi 1: bambu", "Gelagar huruf I", "Kamu bikin jembatan!".'),
+    .describe('Judul babak (solusi/bentuk saat ini, tanpa nomor versi), mis. "Jembatan bambu", "Gelagar huruf I", "Kamu bikin jembatan!".'),
   term: z
     .string()
     .max(28)
     .optional()
-    .describe('Istilah kunci babak ini, tampil sebagai kotak aksen di header. Kalau ada di dalam `title` (ejaan sama) kata itu yang dikotaki, kalau tidak ditempel setelah judul. Mis. title "Versi 1:" + term "bambu".'),
+    .describe('Istilah kunci babak ini, tampil sebagai kotak aksen di header. Kalau ada di dalam `title` (ejaan sama) kata itu yang dikotaki, kalau tidak ditempel setelah judul. Mis. title "Jembatan bambu" + term "bambu".'),
   keywords: z
     .array(z.string().min(1).max(28))
     .max(8)

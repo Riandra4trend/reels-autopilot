@@ -11,6 +11,7 @@ export const ENGINE_LABEL = { agent: "Animasi 3D custom", template: "Template" }
 export const CONFIDENCE_LABEL = { high: "Tinggi", medium: "Sedang", low: "Rendah" };
 export const JOB_KIND_LABEL = {
   script: "Tulis naskah",
+  revise: "Revisi naskah",
   make: "Bikin video",
   autopilot: "Autopilot",
   publish: "Posting",
@@ -23,7 +24,7 @@ export const JOB_KIND_LABEL = {
   preview: "Cuplikan gaya bicara",
   slogan: "Rekam slogan",
 };
-export const JOB_STATE_LABEL = { running: "Berjalan", done: "Selesai", failed: "Gagal", canceled: "Dibatalkan" };
+export const JOB_STATE_LABEL = { running: "Berjalan", done: "Selesai", failed: "Gagal", canceled: "Dibatalkan", interrupted: "Terputus" };
 const LOG_LEVEL_LABEL = { info: "info", step: "langkah", ok: "ok", warn: "peringatan", error: "error" };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -206,7 +207,7 @@ export function badge(text, tone = "neutral", props = {}) {
   return h("span", { ...props, class: ["badge", `badge-${tone}`, props.class] }, text);
 }
 
-const JOB_TONE = { running: "info", done: "ok", failed: "err", canceled: "neutral" };
+const JOB_TONE = { running: "info", done: "ok", failed: "err", canceled: "neutral", interrupted: "warn" };
 export function jobStateBadge(state) {
   return badge(JOB_STATE_LABEL[state] ?? state, JOB_TONE[state] ?? "neutral", {
     class: state === "running" ? "badge-pulse" : "",

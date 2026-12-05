@@ -333,6 +333,13 @@ export async function render(root, ctx) {
           ),
         job.state === "canceled" &&
           callout("info", isMake ? "Pembuatan video dibatalkan" : "Proses dibatalkan", isMake && h("p", { text: "Naskahnya masih aman dan bisa dibuat jadi video lagi." })),
+        job.state === "interrupted" &&
+          callout(
+            "warn",
+            isMake ? "Pembuatan video terputus" : "Proses terputus",
+            h("p", { text: job.error ?? "" }),
+            isMake && h("p", { text: "Naskah dan take narasinya masih aman. Buat videonya lagi dari sini." }),
+          ),
       );
     };
     state.renderJobHead(jobSummary);

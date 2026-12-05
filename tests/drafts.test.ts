@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/core/config";
-import { deleteDraft, listDrafts, loadDraft, saveDraft } from "../src/pipeline/drafts";
+import { deleteDraft, listDrafts, loadDraft, MAX_REVISIONS, restoreRevision, saveDraft, withRevisedScript } from "../src/pipeline/drafts";
 import { checkScript, scriptStats } from "../src/pipeline/script";
 import { cleanScript, draft, withScene } from "./fixtures/script";
 
@@ -74,6 +74,54 @@ describe("draft store", () => {
     expect(() => saveDraft(draft("../rahasia", "2026-11-26T10:15:00.000Z"), dir)).toThrow();
     expect(fs.existsSync(outside)).toBe(true);
     expect(JSON.parse(fs.readFileSync(outside, "utf8")).id).toBe("rahasia");
+  });
+
+  it("loads drafts saved before revision history existed", () => {
+    const { revisions: _, ...legacy } = draft("20261126-101500-jembatan", "2026-11-26T10:15:00.000Z");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${legacy.id}.json`), JSON.stringify(legacy));
+
+    expect(loadDraft(legacy.id, dir).revisions).toEqual([]);
+  });
+});
+
+describe("revision history", () => {
+  const titled = (title: string) => ({ ...cleanScript(), title });
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "reels-revisions-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps the replaced script newest first and drops the oldest beyond the limit", () => {
+    let item = { ...draft("20261126-101500-jembatan", "2026-11-26T10:15:00.000Z"), script: titled("Naskah 0") };
+    for (let n = 1; n <= MAX_REVISIONS + 2; n++) item = withRevisedScript(item, titled(`Naskah ${n}`), `arahan ${n}`, `2026-11-27T10:${String(n).padStart(2, "0")}:00.000Z`);
+
+    expect(item.script.title).toBe(`Naskah ${MAX_REVISIONS + 2}`);
+    expect(item.revisions).toHaveLength(MAX_REVISIONS);
+    expect(item.revisions[0]).toMatchObject({ direction: `arahan ${MAX_REVISIONS + 2}`, script: { title: `Naskah ${MAX_REVISIONS + 1}` } });
+    expect(item.revisions.at(-1)?.script.title).toBe("Naskah 2");
+  });
+
+  it("restores an older script and keeps the current one so the restore can be undone", () => {
+    const original = { ...draft("20261126-101500-jembatan", "2026-11-26T10:15:00.000Z"), script: titled("Asli") };
+    const revised = withRevisedScript(withRevisedScript(original, titled("Revisi 1"), "pembuka cerita", "2026-11-27T10:00:00.000Z"), titled("Revisi 2"), "lebih lucu", "2026-11-27T11:00:00.000Z");
+    saveDraft(revised, root);
+
+    const restored = restoreRevision(revised.id, 1, root);
+
+    expect(restored.script.title).toBe("Asli");
+    expect(restored.revisions.map((entry) => [entry.direction, entry.script.title])).toEqual([
+      [null, "Revisi 2"],
+      ["lebih lucu", "Revisi 1"],
+    ]);
+    expect(loadDraft(revised.id, root)).toEqual(restored);
+    expect(restoreRevision(revised.id, 0, root).script.title).toBe("Revisi 2");
+    expect(() => restoreRevision(revised.id, 5, root)).toThrow("tidak ada");
   });
 });
 

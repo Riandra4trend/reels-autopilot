@@ -15,8 +15,12 @@ export const paths = {
   autopilotLock: path.join(ROOT, "data", "autopilot.lock"),
   /** Naskah hasil langkah 1 (Claude) yang bisa diedit sebelum dijadikan video: data/drafts/<id>.json. */
   drafts: path.join(ROOT, "data", "drafts"),
+  /** Riwayat proses dashboard (status, hasil, log) supaya tetap ada setelah dashboard ditutup: data/jobs/<id>.json(l). */
+  jobs: path.join(ROOT, "data", "jobs"),
   /** Cache model Whisper (penyelarasan kata untuk provider suara tanpa timing). */
   models: path.join(ROOT, "data", "models"),
+  /** Program bantu yang diunduh otomatis (yt-dlp untuk video referensi Instagram). */
+  tools: path.join(ROOT, "data", "tools"),
   output: path.join(ROOT, "output"),
   /** Slogan penutup tetap (ajakan follow yang direkam sekali, dipakai di semua video): data/slogan. */
   slogan: path.join(ROOT, "data", "slogan"),

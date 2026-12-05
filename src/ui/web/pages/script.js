@@ -29,6 +29,7 @@ import {
   relativeTime,
   spinner,
   toast,
+  toggle,
   uid,
 } from "../ui.js";
 
@@ -43,6 +44,16 @@ const MAX_SFX = 4;
 
 const CONFIDENCE_TONE = { high: "ok", medium: "warn", low: "err" };
 const SCENE_KIND = { number: "Angka", brand: "Brand" };
+
+const LANGUAGE_NAMES = new Intl.DisplayNames(["id"], { type: "language" });
+/** "en" → "Inggris"; kode yang tidak dikenal ditampilkan apa adanya. */
+function languageName(code) {
+  try {
+    return LANGUAGE_NAMES.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
 
 /**
  * Editan yang belum disimpan per naskah. Bertahan selama tab terbuka supaya pindah halaman lalu kembali tidak
@@ -74,6 +85,13 @@ const JOB_COPY = {
     canceled: "Cuplikan dibatalkan",
     after: "Naskahnya masih aman. Coba lagi di tahap Suara.",
   },
+  revise: {
+    heading: "Revisi naskah dengan AI",
+    lock: "Claude sedang merevisi naskah ini sesuai arahanmu. Editor bisa dipakai lagi setelah selesai.",
+    failed: "Revisi naskah gagal",
+    canceled: "Revisi naskah dibatalkan",
+    after: "Naskah yang lama tidak berubah. Ubah arahannya lalu coba lagi.",
+  },
 };
 const jobCopy = (kind) =>
   JOB_COPY[kind] ?? {
@@ -86,6 +104,10 @@ const jobCopy = (kind) =>
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const countWords = (text) => (text ?? "").split(/\s+/).filter(Boolean).length;
+const excerpt = (text, max = 90) => (countChars(text) > max ? `${[...text].slice(0, max).join("").trimEnd()}…` : text);
+const MAX_DIRECTION = 3000;
+const DIRECTION_PLACEHOLDER =
+  "Mis. Pembukanya jangan langsung di rig. Mulai dari kamu punya motor, isi bensin, main di pinggir pantai. Bensinnya habis, minyaknya ada jauh di tengah laut, jadi kamu bikin kapal ke sana, lalu lanjut cara bikin rig dari awal.";
 const newStep = () => ({ type: "step", voiceover: "", visual: "", kicker: "MASALAH: ", title: "", keywords: [], sfx: [], emoji: "🔧" });
 
 function sceneLabel(scene, index, count) {
@@ -112,7 +134,7 @@ export async function render(root, ctx) {
 
   const meta = ctx.meta;
   const sounds = meta.sounds ?? [];
-  if (!sessions.has(id)) sessions.set(id, { work: null });
+  if (!sessions.has(id)) sessions.set(id, { work: null, direction: "" });
   const session = sessions.get(id);
   session.work ??= clone(detail.script);
 
@@ -136,7 +158,9 @@ export async function render(root, ctx) {
   const titleEl = h("h1", { tabindex: "-1" });
   const metaEl = h("section", { class: "card", "aria-labelledby": "nmeta-h" });
   const factEl = h("section", { class: "card", "aria-labelledby": "nfact-h" });
+  const inspoEl = h("section", { class: "card", "aria-labelledby": "ninspo-h", hidden: true });
   const nextEl = h("section", { class: "card", "aria-labelledby": "nnext-h" });
+  const tuneEl = h("section", { class: "card", "aria-labelledby": "ntune-h" });
   const stepperEl = h("div");
   const jobEl = h("div");
   const lockEl = h("div");
@@ -191,7 +215,7 @@ export async function render(root, ctx) {
           h("div", { class: "naskah-bar-row" }, statsEl, dirtyEl, h("div", { class: "naskah-bar-actions" }, revertBtn, saveBtn)),
         ),
       ),
-      h("div", { class: "naskah-side" }, nextEl, metaEl, factEl),
+      h("div", { class: "naskah-side" }, nextEl, tuneEl, metaEl, inspoEl, factEl),
     ),
   );
 
@@ -721,6 +745,35 @@ export async function render(root, ctx) {
     );
   };
 
+  /** Video referensi (Reel Instagram) yang isinya jadi bahan naskah: ringkasan, poin, transkrip & terjemahannya. */
+  const renderInspiration = () => {
+    const ref = detail.inspiration;
+    inspoEl.hidden = !ref;
+    if (!ref) return;
+    const spoken = ref.language ? languageName(ref.language) : "Tanpa narasi";
+    const more = (label, text) => text && h("details", { class: "inspo-more" }, h("summary", { text: label }), h("p", { class: "small pre", text }));
+    mount(
+      inspoEl,
+      h("div", { class: "card-head" }, h("h2", { id: "ninspo-h", text: "Video referensi" }), badge(spoken, "neutral")),
+      h(
+        "p",
+        { class: "small" },
+        extLink(ref.url, ref.author ? `Reel @${ref.author}` : "Reel Instagram"),
+        ref.durationSec ? ` · ${formatDuration(ref.durationSec)}` : "",
+      ),
+      ref.summary && h("p", { class: "small", text: ref.summary }),
+      ref.keyPoints.length > 0 && h("ul", { class: "small inspo-points" }, ref.keyPoints.map((point) => h("li", { text: point }))),
+      more("Terjemahan", ref.translation),
+      more(`Transkrip asli (${spoken})`, ref.transcript),
+      more("Teks di layar", ref.onScreenText.join("\n")),
+      more("Caption", ref.caption),
+      h("p", {
+        class: "muted small",
+        text: ref.analyzer === "gemini" ? "Dibaca Gemini: suara, gambar, dan teks di layar." : "Transkrip Whisper lokal: hanya suaranya.",
+      }),
+    );
+  };
+
   const renderFacts = () => {
     const script = detail.script;
     mount(
@@ -805,6 +858,120 @@ export async function render(root, ctx) {
     ctx.navigate(`#/naskah/${encodeURIComponent(id)}/suara`);
   }
 
+  // ---------- tuning: revisi dengan AI + riwayat naskah ----------
+  const tuneStatusEl = h("div");
+  const tuneError = h("div");
+  const historyEl = h("div");
+  const directionEl = h("textarea", { class: "input textarea", rows: "6", maxlength: String(MAX_DIRECTION), placeholder: DIRECTION_PLACEHOLDER });
+  directionEl.value = session.direction ?? "";
+  const directionHint = h("span");
+  const research = toggle("Riset fakta", detail.research, {}, "Claude mengecek fakta baru lewat web search (lebih lama).");
+  const reviseBtn = asyncButton([icon("edit"), "Revisi dengan AI"], () => revise(), { class: "btn btn-primary" });
+  const updateDirection = () => {
+    session.direction = directionEl.value;
+    directionHint.textContent = `${countChars(directionEl.value)}/${MAX_DIRECTION} karakter.`;
+    reviseBtn.disabled = locked() || countChars(directionEl.value.trim()) < 3;
+  };
+  directionEl.addEventListener("input", updateDirection);
+  mount(
+    tuneEl,
+    h("div", { class: "card-head" }, h("h2", { id: "ntune-h", text: "Tuning naskah" })),
+    h("p", {
+      class: "hint",
+      text: "Tulis arahan revisi: alur pembuka, babak yang kurang nyambung, hook, gaya bercanda, fakta, atau arahan visual. Claude menulis ulang naskahnya; naskah sebelumnya masuk riwayat dan bisa dikembalikan.",
+    }),
+    field("Arahan revisi", directionEl, directionHint),
+    research.el,
+    tuneStatusEl,
+    tuneError,
+    h("div", { class: "row" }, reviseBtn),
+    historyEl,
+  );
+
+  function renderTune() {
+    updateDirection();
+    directionEl.disabled = locked();
+    research.input.disabled = locked();
+    mount(
+      tuneStatusEl,
+      detail.narration?.takes > 0 && h("p", { class: "hint text-warn", text: "Take narasi yang sudah direkam jadi basi setelah naskah direvisi; rekam ulang di tahap Suara." }),
+    );
+    const revisions = detail.revisions ?? [];
+    mount(
+      historyEl,
+      revisions.length > 0 &&
+        h(
+          "details",
+          { class: "revision-history" },
+          h("summary", { text: `Riwayat naskah (${revisions.length})` }),
+          h(
+            "ol",
+            { class: "revision-list" },
+            revisions.map((entry, index) =>
+              h(
+                "li",
+                { class: "revision-item" },
+                h(
+                  "p",
+                  { class: "small" },
+                  h("time", { datetime: entry.at, title: formatDateTime(entry.at), text: relativeTime(entry.at) }),
+                  " · ",
+                  entry.direction ? `Sebelum revisi: “${excerpt(entry.direction, 140)}”` : "Sebelum naskah lama dikembalikan",
+                ),
+                h("p", { class: "small muted", text: `${entry.script.title} — “${excerpt(entry.script.scenes[0]?.voiceover ?? "", 120)}”` }),
+                h("button", { type: "button", class: "btn btn-sm", disabled: locked(), text: "Kembalikan naskah ini", onclick: () => restore(index) }),
+              ),
+            ),
+          ),
+        ),
+    );
+  }
+
+  /** Perubahan yang belum disimpan ikut disimpan dulu supaya Claude merevisi naskah yang kamu lihat. */
+  async function revise() {
+    tuneError.replaceChildren();
+    const direction = directionEl.value.trim();
+    if (locked() || countChars(direction) < 3) return;
+    if (isDirty() && !(await save())) {
+      toast("Naskah belum tersimpan, revisi belum dimulai.", "err");
+      return;
+    }
+    try {
+      const job = await api.post(`/api/drafts/${seg(id)}/revise`, { direction, research: research.input.checked });
+      if (!ctx.isActive()) return;
+      session.direction = "";
+      directionEl.value = "";
+      detail.activeJobId = job.id;
+      track(job);
+      applyLock();
+      toast("Claude mulai merevisi naskah.", "ok");
+    } catch (error) {
+      if (ctx.isActive()) mount(tuneError, callout("err", "Revisi belum bisa dimulai", h("p", { class: "pre", text: error.message })));
+    }
+  }
+
+  async function restore(index) {
+    const ok = await confirmDialog({
+      title: "Kembalikan naskah ini?",
+      body: h("p", {
+        text: `Naskah yang sekarang masuk riwayat, jadi bisa dikembalikan lagi.${isDirty() ? " Perubahan yang belum disimpan dibuang." : ""}`,
+      }),
+      confirmText: "Kembalikan",
+    });
+    if (!ok || !ctx.isActive()) return;
+    try {
+      detail = await api.post(`/api/drafts/${seg(id)}/revisions/${index}/restore`, {});
+      if (!ctx.isActive()) return;
+      session.work = clone(detail.script);
+      state.structureChanged = false;
+      renderEditor();
+      refreshAll();
+      toast("Naskah dikembalikan.", "ok");
+    } catch (error) {
+      if (ctx.isActive()) mount(tuneError, callout("err", "Naskah belum bisa dikembalikan", h("p", { class: "pre", text: error.message })));
+    }
+  }
+
   // ---------- kunci editor + log job ----------
   const renderLock = () => {
     editorFs.disabled = locked();
@@ -814,6 +981,7 @@ export async function render(root, ctx) {
   function applyLock() {
     renderLock();
     updateStatus();
+    renderTune();
   }
 
   const track = async (jobSummary) => {
@@ -841,6 +1009,7 @@ export async function render(root, ctx) {
         outcome,
         job.state === "failed" && callout("err", copy.failed, h("p", { class: "pre", text: job.error ?? "Tanpa keterangan." }), h("p", { text: copy.after })),
         job.state === "canceled" && callout("info", copy.canceled, h("p", { text: copy.after })),
+        job.state === "interrupted" && callout("warn", "Proses terputus", h("p", { text: job.error ?? "" }), h("p", { text: copy.after })),
       );
     };
     state.renderJobHead(jobSummary);
@@ -889,6 +1058,7 @@ export async function render(root, ctx) {
   function refreshAll() {
     mount(stepperEl, productionStepper(id, "naskah", { naskah: !detail.check.errors.length, suara: Boolean(detail.narration?.ready) }));
     renderMeta();
+    renderInspiration();
     renderFacts();
     renderIssues();
     applyLock();

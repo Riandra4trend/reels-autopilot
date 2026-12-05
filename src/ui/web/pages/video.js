@@ -13,6 +13,7 @@ import {
   ENGINE_LABEL,
   errorBox,
   extLink,
+  field,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -32,6 +33,7 @@ import {
 const CAPTION_MAX = 2200;
 const HASHTAG_MAX = 30;
 const TITLE_MAX = 100;
+const DIRECTION_MAX = 2000;
 
 const isDone = (post) => post?.state === "posted" || post?.state === "inbox";
 
@@ -89,6 +91,7 @@ export async function render(root, ctx) {
   const ytTitleEl = h("section", { class: "card", "aria-labelledby": "ytt-h" });
   const publishEl = h("section", { class: "card", "aria-labelledby": "pub-h" });
   const actionsEl = h("section", { class: "card", "aria-labelledby": "act-h" });
+  const tuningEl = h("section", { class: "card", "aria-labelledby": "tune-h" });
   const sourcesEl = h("section", { class: "card", "aria-labelledby": "src-h" });
   const jobEl = h("div");
 
@@ -100,7 +103,7 @@ export async function render(root, ctx) {
       "div",
       { class: "detail-grid" },
       mediaEl,
-      h("div", { class: "detail-side" }, infoEl, reviewEl, jobEl, publishEl, captionEl, ytTitleEl, actionsEl, sourcesEl),
+      h("div", { class: "detail-side" }, infoEl, reviewEl, jobEl, publishEl, captionEl, ytTitleEl, actionsEl, tuningEl, sourcesEl),
     ),
   );
 
@@ -154,6 +157,7 @@ export async function render(root, ctx) {
       ),
       h("dl", { class: "meta-list" }, rows.map(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
       detail.idea && h("p", { class: "muted small" }, h("strong", { text: "Ide awal: " }), detail.idea),
+      detail.inspirationUrl && h("p", { class: "muted small" }, h("strong", { text: "Video referensi: " }), extLink(detail.inspirationUrl, detail.inspirationUrl)),
     );
   };
 
@@ -311,6 +315,7 @@ export async function render(root, ctx) {
       track(job);
       renderPublish();
       renderActions();
+      renderTuning();
     } catch (error) {
       toast(error.message, "err");
     }
@@ -466,8 +471,11 @@ export async function render(root, ctx) {
       track(job);
       renderPublish();
       renderActions();
+      renderTuning();
+      return true;
     } catch (error) {
       toast(error.message, "err");
+      return false;
     }
   };
 
@@ -525,6 +533,85 @@ export async function render(root, ctx) {
     );
   };
 
+  // ---------- tuning video ----------
+  // Kerangka dibuat sekali supaya isi & fokus textarea tidak hilang saat halaman di-refresh oleh event job.
+  const tuningArea = h("textarea", {
+    class: "input textarea",
+    rows: "4",
+    maxlength: String(DIRECTION_MAX),
+    spellcheck: "true",
+    placeholder: "mis. babak 2 kapalnya lebih besar dan ombaknya lebih dramatis; karakter lebih ekspresif waktu kehabisan bensin",
+  });
+  const tuningCounter = h("p", { class: "counter", "aria-live": "polite" });
+  const tuningHistoryEl = h("div");
+  const tuningNoteEl = h("p", { class: "hint" });
+  const tuningBtn = asyncButton(
+    [icon("refresh", 14), "Render ulang dengan arahan"],
+    async () => {
+      const direction = tuningArea.value.trim();
+      if (!direction) return;
+      const ok = await confirmDialog({
+        title: "Tuning video dengan arahan ini?",
+        body: [
+          h("p", { class: "pre", text: direction }),
+          h("p", {
+            text: detail.hasVisual
+              ? "Claude merevisi animasi 3D yang sudah ada sesuai arahan (bagian lain dipertahankan), lalu video dirender ulang."
+              : "Video ini belum punya animasi 3D: animasinya dibuat dari awal dengan arahan ini, lalu video dirender ulang.",
+          }),
+          h("p", { text: "Bisa makan waktu lama dan memakai kuota Claude. Kalau gagal, video & animasi lama tetap dipakai." }),
+        ],
+        confirmText: "Render ulang",
+      });
+      if (!ok) return;
+      if (await startJob("rerender", { engine: "agent", direction }, "Tuning video dimulai.")) {
+        tuningArea.value = "";
+        updateTuning();
+      }
+    },
+    { class: "btn btn-primary btn-sm" },
+  );
+  const updateTuning = () => {
+    const length = countChars(tuningArea.value);
+    tuningCounter.textContent = `${length.toLocaleString("id-ID")}/${DIRECTION_MAX} karakter`;
+    tuningCounter.classList.toggle("over", length > DIRECTION_MAX);
+    const busy = Boolean(detail.activeJobId);
+    tuningArea.disabled = busy || !detail.canRerender;
+    tuningBtn.disabled = busy || !detail.canRerender || !tuningArea.value.trim() || length > DIRECTION_MAX;
+    tuningNoteEl.textContent = !detail.canRerender
+      ? "Tuning tidak tersedia: props.json video ini tidak bisa dipakai."
+      : busy
+        ? "Ada proses berjalan untuk video ini; tunggu selesai dulu."
+        : "Hanya untuk animasi 3D (engine agent). Arahan yang berhasil diterapkan disimpan dan tetap berlaku di tuning berikutnya.";
+  };
+  tuningArea.addEventListener("input", updateTuning);
+  mount(
+    tuningEl,
+    h("div", { class: "card-head" }, h("h2", { id: "tune-h", text: "Tuning video" })),
+    field("Arahan visual", tuningArea, "Tulis bagian mana yang diubah dan bagaimana; yang tidak disebut dibiarkan seperti sekarang."),
+    tuningCounter,
+    tuningHistoryEl,
+    h("div", { class: "row" }, tuningBtn),
+    tuningNoteEl,
+  );
+  const renderTuning = () => {
+    const directions = detail.directions ?? [];
+    mount(
+      tuningHistoryEl,
+      directions.length > 0 && [
+        h("p", { class: "small", text: "Arahan sebelumnya (tetap berlaku):" }),
+        h(
+          "ol",
+          { class: "source-list" },
+          directions.map((item) =>
+            h("li", { class: "small" }, h("span", { class: "muted", title: formatDateTime(item.at), text: `${relativeTime(item.at)} · ` }), item.text),
+          ),
+        ),
+      ],
+    );
+    updateTuning();
+  };
+
   // ---------- sumber ----------
   const renderSources = () => {
     mount(
@@ -578,6 +665,7 @@ export async function render(root, ctx) {
       track(job);
       renderPublish();
       renderActions();
+      renderTuning();
     }
   });
 
@@ -590,6 +678,7 @@ export async function render(root, ctx) {
     updateYt();
     renderPublish();
     renderActions();
+    renderTuning();
     renderSources();
   }
 

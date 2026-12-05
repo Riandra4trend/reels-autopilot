@@ -11,6 +11,7 @@ import { checkConnection, connectedPlatforms } from "../pipeline/accounts";
 import { runAutopilot } from "../pipeline/autopilot";
 import { type BrandProfile, BrandProfileSchema, listBrands, saveBrand } from "../pipeline/brands";
 import { isDelivered, loadHistory, type VideoRecord } from "../pipeline/history";
+import { splitInspiration } from "../pipeline/inspiration";
 import { findReferenceScript, produceVideo } from "../pipeline/produce";
 import { publishVideo } from "../pipeline/publish";
 import { brandAngleToIdea, proposeBrandAngles } from "../pipeline/script";
@@ -143,16 +144,19 @@ async function offerUpload(record: VideoRecord): Promise<void> {
 }
 
 async function makeFromIdea(): Promise<void> {
-  const idea = await input({
-    message: 'Mau bikin apa dari nol? (cukup nama bendanya, mis. "kamar mandi" atau "jembatan"; boleh tambah poin wajib):',
+  const answer = await input({
+    message:
+      'Mau bikin apa dari nol? (cukup nama bendanya, mis. "kamar mandi"; boleh tambah poin wajib, atau tempel link Reel Instagram sebagai video referensi):',
     required: true,
   });
+  const { idea, url } = splitInspiration(answer);
   const refId = await pickReference();
   const engine = await pickEngine();
   const record = await produceVideo({
     idea,
     brand: null,
     refId,
+    inspirationUrl: url,
     theme: null,
     research: null,
     voice: null,
@@ -182,7 +186,17 @@ async function makeBrandVideo(): Promise<void> {
   }
   const refId = await pickReference();
   const engine = await pickEngine();
-  const record = await produceVideo({ idea, brand, refId, theme: null, research: null, voice: null, engine, source: "manual" });
+  const record = await produceVideo({
+    idea,
+    brand,
+    refId,
+    inspirationUrl: null,
+    theme: null,
+    research: null,
+    voice: null,
+    engine,
+    source: "manual",
+  });
   printRecord(record);
   await offerUpload(record);
 }

@@ -2,20 +2,24 @@ import fs from "node:fs";
 import type { AppConfig } from "../../core/config";
 import { alignNarration } from "./align";
 import { configWithVoice, type VoiceChoice } from "./choice";
+import type { SpeechTurn } from "./director";
 import { synthesizeEdge } from "./edge";
 import { synthesizeElevenLabs } from "./elevenlabs";
 import { synthesizeGemini } from "./gemini";
 import { fillMissingTimes, type NarrationToken, type TokenTime, timesFromSpans, type TimedSpan } from "./narration";
 import type { Synthesis } from "./provider";
 
-/** Pembaca teks: satu request TTS ke folder `dir` (dibuat kalau belum ada). Bisa diganti di test. */
-export type Synthesizer = (choice: VoiceChoice, text: string, dir: string, config: AppConfig) => Promise<Synthesis>;
+/**
+ * Pembaca teks: satu request TTS ke folder `dir` (dibuat kalau belum ada). Bisa diganti di test. `turns` (hanya
+ * Gemini) = teks yang sama dipecah per giliran bicara dengan arahan intonasinya sendiri.
+ */
+export type Synthesizer = (choice: VoiceChoice, text: string, dir: string, config: AppConfig, turns?: SpeechTurn[]) => Promise<Synthesis>;
 
-export const synthesize: Synthesizer = (choice, text, dir, config) => {
+export const synthesize: Synthesizer = (choice, text, dir, config, turns) => {
   fs.mkdirSync(dir, { recursive: true });
   const voiceConfig = configWithVoice(config, choice);
   if (choice.provider === "elevenlabs") return synthesizeElevenLabs(text, dir, voiceConfig, choice.voiceId);
-  if (choice.provider === "gemini") return synthesizeGemini(text, dir, voiceConfig);
+  if (choice.provider === "gemini") return synthesizeGemini(text, dir, voiceConfig, turns);
   return synthesizeEdge(text, dir, voiceConfig);
 };
 

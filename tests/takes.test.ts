@@ -42,7 +42,7 @@ const config = {
 } as unknown as AppConfig;
 
 const EDGE: VoiceChoice = { provider: "edge", name: "id-ID-ArdiNeural", rate: "+10%", pitch: "+0Hz" };
-const GEMINI: GeminiChoice = { provider: "gemini", voice: "voice_tes", model: "gemini-tts", style: "upbeat", emphasis: true };
+const GEMINI: GeminiChoice = { provider: "gemini", voice: "voice_tes", model: "gemini-tts", style: "upbeat", emphasis: true, contextual: false };
 const ID = "20261126-101500-jembatan";
 
 describe("narration takes", () => {

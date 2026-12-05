@@ -15,6 +15,8 @@ export const VoiceChoiceSchema = z.discriminatedUnion("provider", [
     style: z.string().trim().max(300),
     /** Kata kunci tiap babak ditulis kapital supaya diberi tekanan. */
     emphasis: z.boolean(),
+    /** Intonasi per kalimat diarahkan Claude sesuai isinya (lihat voice/director.ts). */
+    contextual: z.boolean().default(false),
   }),
   z.object({
     provider: z.literal("edge"),
@@ -30,6 +32,8 @@ export const VoiceChoiceSchema = z.discriminatedUnion("provider", [
     similarity: z.number().min(0).max(1),
     style: z.number().min(0).max(1),
     speed: z.number().min(0.7).max(1.2),
+    /** Audio tag [ … ] diarahkan Claude sesuai isi tiap babak (hanya model v3/v4, lihat voice/director.ts). */
+    contextual: z.boolean().default(false),
   }),
 ]);
 export type VoiceChoice = z.infer<typeof VoiceChoiceSchema>;
@@ -39,12 +43,12 @@ export type GeminiChoice = Extract<VoiceChoice, { provider: "gemini" }>;
 export function voiceChoiceFor(config: AppConfig, provider: VoiceProviderId): VoiceChoice | null {
   const { gemini, edge, elevenlabs } = config.voice;
   if (provider === "gemini") {
-    return { provider, voice: gemini.voice, model: gemini.model, style: gemini.style, emphasis: gemini.emphasis };
+    return { provider, voice: gemini.voice, model: gemini.model, style: gemini.style, emphasis: gemini.emphasis, contextual: gemini.contextual };
   }
   if (provider === "edge") return { provider, name: edge.name, rate: edge.rate, pitch: edge.pitch };
   if (!elevenlabs.voiceId) return null;
-  const { voiceId, model, stability, similarity, style, speed } = elevenlabs;
-  return { provider, voiceId, model, stability, similarity, style, speed };
+  const { voiceId, model, stability, similarity, style, speed, contextual } = elevenlabs;
+  return { provider, voiceId, model, stability, similarity, style, speed, contextual };
 }
 
 /** Suara default untuk video baru (provider "auto" diselesaikan sama seperti saat video dibuat). */

@@ -13,10 +13,12 @@ import { writeAuth } from "../instagram/auth";
 import { graphEnv } from "../instagram/graph";
 import { buildAuth } from "../instagram/setup";
 import { checkConnection, connectedAccount, connectedPlatforms, disconnect, isConnected } from "../pipeline/accounts";
+import { DIRECTION_MAX_CHARS, loadDirections, type VisualDirection } from "../pipeline/agent-visual";
 import { type BrandProfile, BrandProfileSchema, listBrands, loadBrand, resolveBrandLogo, saveBrand } from "../pipeline/brands";
 import { ctaLine, followCardText } from "../pipeline/cta";
-import { deleteDraft, listDrafts, loadDraft, type ScriptDraft, saveDraft } from "../pipeline/drafts";
+import { deleteDraft, listDrafts, loadDraft, restoreRevision, type ScriptDraft, saveDraft } from "../pipeline/drafts";
 import { loadHistory, type VideoRecord } from "../pipeline/history";
+import { parseInstagramUrl, splitInspiration } from "../pipeline/inspiration";
 import { loadProps } from "../pipeline/produce";
 import { readCaption, refreshTikTokPost, youtubeTitle } from "../pipeline/publish";
 import { checkScript, scriptStats } from "../pipeline/script";
@@ -94,6 +96,12 @@ function videoDetail(record: VideoRecord) {
   } catch {
     // caption.txt belum ada.
   }
+  let directions: VisualDirection[] = [];
+  try {
+    directions = loadDirections(dir);
+  } catch {
+    // directions.json rusak: halaman tetap tampil tanpa daftar arahan.
+  }
   const title = youtubeTitle(record);
   return {
     ...videoJson(record),
@@ -105,6 +113,7 @@ function videoDetail(record: VideoRecord) {
     factCheckNote: typeof script.factCheckNote === "string" ? script.factCheckNote : null,
     hasVisual: fs.existsSync(path.join(dir, "visual", "Visual.tsx")),
     canRerender,
+    directions,
   };
 }
 
@@ -328,12 +337,31 @@ async function refreshTikTok(id: string) {
 
 async function rerender(req: IncomingMessage, id: string) {
   const record = requireVideo(id);
-  const { engine } = await parseBody(req, z.object({ engine: ENGINE.nullable().default(null) }));
+  const { engine, direction } = await parseBody(
+    req,
+    z.object({
+      engine: ENGINE.nullable().default(null),
+      direction: z.string().trim().max(DIRECTION_MAX_CHARS, `Arahan visual maksimal ${DIRECTION_MAX_CHARS} karakter`).nullable().default(null),
+    }),
+  );
+  if (direction && engine === "template") {
+    throw new HttpError(400, "Arahan visual hanya bisa dipakai dengan animasi 3D (engine agent), bukan template.");
+  }
+  // Arahan selalu dikerjakan agent; tanpa arahan engine kosong = ikut CLI (agent kalau Visual.tsx sudah ada).
+  const runEngine = direction ? "agent" : engine;
   return startCliJob({
     kind: "rerender",
-    title: `Render ulang${engine === "agent" ? " (animasi 3D)" : ""}: ${record.title}`,
+    title: direction
+      ? `Tuning video (arahan visual, animasi 3D): ${record.title}`
+      : `Render ulang${runEngine === "agent" ? " (animasi 3D)" : ""}: ${record.title}`,
     videoId: record.id,
-    args: ["rerender", record.id, ...(engine ? ["--engine", engine] : [])],
+    args: [
+      "rerender",
+      record.id,
+      ...(runEngine ? ["--engine", runEngine] : []),
+      // Bentuk --opsi=nilai supaya arahan yang diawali "-" tidak dibaca sebagai opsi.
+      ...(direction ? [`--direction=${direction}`] : []),
+    ],
   });
 }
 
@@ -386,29 +414,40 @@ async function brandAngles(req: IncomingMessage, slug: string) {
   });
 }
 
-/** Langkah 1: ide -> naskah (Claude) sebagai job; hasilnya { draftId }. */
+/** Langkah 1: ide (dan/atau video referensi Instagram) -> naskah (Claude) sebagai job; hasilnya { draftId }. */
 async function writeDraftJob(req: IncomingMessage) {
   const body = await parseBody(
     req,
     z.object({
       idea: z.string().max(5000).default(""),
+      inspirationUrl: z.string().max(500).nullable().default(null),
       brand: z.string().nullable().default(null),
       refId: z.string().nullable().default(null),
       theme: z.enum(THEME_IDS).nullable().default(null),
       research: z.boolean().nullable().default(null),
     }),
   );
-  const idea = body.idea.trim();
+  // Link Reel yang ditempel di kolom ide juga dipakai sebagai video referensi.
+  const explicit = body.inspirationUrl?.trim() || null;
+  const typed = explicit ? { idea: body.idea.trim(), url: parseInstagramUrl(explicit) } : splitInspiration(body.idea);
+  if (explicit && !typed.url) {
+    throw new HttpError(400, "Link video referensi harus link Reel/postingan Instagram, mis. https://www.instagram.com/reel/ABC123xyz/");
+  }
+  const { idea, url: inspirationUrl } = typed;
   const brand = body.brand ? requireBrand(body.brand) : null;
-  if (!idea && !brand) throw new HttpError(400, "Tulis idenya dulu (atau pilih brand supaya Claude yang memilih angle).");
+  if (!idea && !brand && !inspirationUrl) {
+    throw new HttpError(400, "Tulis idenya dulu, tempel link Reel Instagram sebagai video referensi, atau pilih brand supaya Claude yang memilih angle.");
+  }
   if (body.refId) requireVideo(body.refId);
   const args = ["script"];
+  if (inspirationUrl) args.push("--url", inspirationUrl);
   if (body.brand) args.push("--brand", body.brand);
   if (body.refId) args.push("--ref", body.refId);
   if (body.theme) args.push("--theme", body.theme);
   if (body.research !== null) args.push(body.research ? "--research" : "--no-research");
   if (idea) args.push("--", idea);
-  const label = idea.split("\n")[0].slice(0, 80) || `angle pilihan Claude untuk ${brand?.name}`;
+  const label =
+    idea.split("\n")[0].slice(0, 80) || (inspirationUrl ? `dari video referensi ${inspirationUrl}` : `angle pilihan Claude untuk ${brand?.name}`);
   return startCliJob({ kind: "script", title: `Tulis naskah: ${label}`, args });
 }
 
@@ -420,6 +459,29 @@ async function saveDraftScript(req: IncomingMessage, id: string) {
   saveDraft(updated);
   uiEvents.emit("drafts", {});
   return draftDetail(updated);
+}
+
+/** Tuning naskah: Claude merevisi naskah sesuai arahan user (job); naskah lama masuk riwayat revisi. */
+async function reviseDraftJob(req: IncomingMessage, id: string) {
+  const draft = requireDraft(id);
+  requireDraftIdle(draft);
+  const body = await parseBody(
+    req,
+    z.object({ direction: z.string().trim().min(3, "Tulis arahan revisinya dulu.").max(3000), research: z.boolean().nullable().default(null) }),
+  );
+  const args = ["revise", draft.id];
+  if (body.research !== null) args.push(body.research ? "--research" : "--no-research");
+  args.push("--", body.direction);
+  return startCliJob({ kind: "revise", title: `Revisi naskah: ${draft.script.title}`, draftId: draft.id, args });
+}
+
+function restoreDraftRevision(id: string, index: number) {
+  const draft = requireDraft(id);
+  requireDraftIdle(draft);
+  if (!draft.revisions[index]) throw new HttpError(404, "Riwayat naskah itu tidak ada.");
+  const restored = restoreRevision(draft.id, index);
+  uiEvents.emit("drafts", {});
+  return draftDetail(restored);
 }
 
 function removeDraft(id: string) {
@@ -625,6 +687,8 @@ const ROUTES: Route[] = [
   ["POST", /^\/api\/drafts$/, ({ req }) => writeDraftJob(req)],
   ["GET", /^\/api\/drafts\/([^/]+)$/, ({ params }) => draftDetail(requireDraft(params[0]))],
   ["PUT", /^\/api\/drafts\/([^/]+)$/, ({ req, params }) => saveDraftScript(req, params[0])],
+  ["POST", /^\/api\/drafts\/([^/]+)\/revise$/, ({ req, params }) => reviseDraftJob(req, params[0])],
+  ["POST", /^\/api\/drafts\/([^/]+)\/revisions\/(\d+)\/restore$/, ({ params }) => restoreDraftRevision(params[0], Number(params[1]))],
   ["DELETE", /^\/api\/drafts\/([^/]+)$/, ({ params }) => removeDraft(params[0])],
   ["POST", /^\/api\/drafts\/([^/]+)\/make$/, ({ req, params }) => makeFromDraft(req, params[0])],
   ["POST", /^\/api\/autopilot$/, ({ req }) => autopilot(req)],

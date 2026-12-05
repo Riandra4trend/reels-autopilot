@@ -94,7 +94,7 @@ function row(job) {
         h("span", {
           class: ["job-row-log", job.state === "failed" && "text-err"],
           dataset: { jobLog: job.id },
-          text: job.state === "failed" && job.error ? job.error : (job.lastLog?.message ?? ""),
+          text: (job.state === "failed" || job.state === "interrupted") && job.error ? job.error : (job.lastLog?.message ?? ""),
         }),
       ),
       h(

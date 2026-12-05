@@ -26,6 +26,8 @@ export type VideoRecord = {
   topic: string;
   /** Ide yang diketik user / dari antrian / hasil brainstorm. */
   idea: string;
+  /** Link Reel Instagram yang dijadikan bahan naskah; null = tanpa video referensi. */
+  inspirationUrl: string | null;
   kind: "organic" | "brand";
   brand: string | null;
   source: "manual" | "autopilot";
@@ -49,7 +51,8 @@ export type VideoRecord = {
 };
 
 /** Format riwayat sebelum multi-platform: satu posting Instagram di `publish`/`error`, status "published"/"failed". */
-type StoredRecord = Omit<VideoRecord, "status" | "posts"> & {
+type StoredRecord = Omit<VideoRecord, "status" | "posts" | "inspirationUrl"> & {
+  inspirationUrl?: string | null;
   status: VideoStatus | "published" | "failed";
   posts?: VideoRecord["posts"];
   publish?: { mediaId: string; permalink: string | null; publishedAt: string } | null;
@@ -57,7 +60,7 @@ type StoredRecord = Omit<VideoRecord, "status" | "posts"> & {
 };
 
 function normalize(stored: StoredRecord): VideoRecord {
-  const { status, posts, publish, error, ...rest } = stored;
+  const { status, posts, publish, error, inspirationUrl, ...rest } = stored;
   const migrated: VideoRecord["posts"] = { ...posts };
   if (!posts && publish) {
     migrated.instagram = { state: "posted", id: publish.mediaId, url: publish.permalink, at: publish.publishedAt, error: null, note: null };
@@ -65,7 +68,12 @@ function normalize(stored: StoredRecord): VideoRecord {
     migrated.instagram = { state: "failed", id: null, url: null, at: stored.createdAt, error, note: null };
   }
   const reviewed = status === "rendered" || status === "needs_review";
-  return { ...rest, status: reviewed ? status : rest.reviewReasons.length > 0 ? "needs_review" : "rendered", posts: migrated };
+  return {
+    ...rest,
+    inspirationUrl: inspirationUrl ?? null,
+    status: reviewed ? status : rest.reviewReasons.length > 0 ? "needs_review" : "rendered",
+    posts: migrated,
+  };
 }
 
 /** `file` hanya diganti di test; default data/history.json. */

@@ -18,6 +18,8 @@ const VOICE_FLAGS = {
   voice: { type: "string" },
   style: { type: "string", multiple: true },
   emphasis: { type: "boolean" },
+  contextual: { type: "boolean" },
+  model: { type: "string" },
   rate: { type: "string" },
   pitch: { type: "string" },
 } as const;
@@ -28,6 +30,8 @@ type VoiceFlags = {
   voice?: string;
   style?: string[];
   emphasis?: boolean;
+  contextual?: boolean;
+  model?: string;
   rate?: string;
   pitch?: string;
 };
@@ -46,10 +50,23 @@ function choiceFromFlags(flags: VoiceFlags, config: AppConfig): VoiceChoice {
     const { gemini, edge, elevenlabs } = config.voice;
     candidate =
       provider === "gemini"
-        ? { provider, voice: flags.voice ?? gemini.voice, model: gemini.model, style: flags.style?.[0] ?? gemini.style, emphasis: flags.emphasis ?? gemini.emphasis }
+        ? {
+            provider,
+            voice: flags.voice ?? gemini.voice,
+            model: flags.model ?? gemini.model,
+            style: flags.style?.[0] ?? gemini.style,
+            emphasis: flags.emphasis ?? gemini.emphasis,
+            contextual: flags.contextual ?? gemini.contextual,
+          }
         : provider === "edge"
           ? { provider, name: flags.voice ?? edge.name, rate: flags.rate ?? edge.rate, pitch: flags.pitch ?? edge.pitch }
-          : { ...elevenlabs, provider, voiceId: flags.voice ?? elevenlabs.voiceId };
+          : {
+              ...elevenlabs,
+              provider,
+              voiceId: flags.voice ?? elevenlabs.voiceId,
+              model: flags.model ?? elevenlabs.model,
+              contextual: flags.contextual ?? elevenlabs.contextual,
+            };
   }
   const parsed = VoiceChoiceSchema.safeParse(candidate);
   if (!parsed.success) throw new Error(`Pilihan suara tidak valid:\n${z.prettifyError(parsed.error)}`);

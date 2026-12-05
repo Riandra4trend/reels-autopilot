@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import spawn from "cross-spawn";
 import type { AppConfig } from "../core/config";
+import { readJsonFile, writeJsonFile } from "../core/files";
 import { log } from "../core/log";
 import { paths } from "../core/paths";
 import { type Beat, buildBeats } from "../shared/beats";
@@ -16,7 +17,13 @@ const MAX_REPAIRS = 2;
 /** Sisa waktu minimum supaya putaran perbaikan masih masuk akal. */
 const MIN_REPAIR_MS = 4 * 60_000;
 
-export type AgentVisualJob = { id: string; dir: string; props: ReelProps; config: AppConfig };
+/** `direction`: arahan visual baru dari user (tuning); kalau Visual.tsx sudah ada, animasinya direvisi, bukan dibuat ulang. */
+export type AgentVisualJob = { id: string; dir: string; props: ReelProps; config: AppConfig; direction?: string | null };
+
+/** Arahan visual yang pernah diterapkan ke video ini; tetap mengikat setiap kali agent mengerjakan animasinya lagi. */
+export type VisualDirection = { at: string; text: string };
+
+export const DIRECTION_MAX_CHARS = 2000;
 
 export function visualDir(dir: string): string {
   return path.join(dir, "visual");
@@ -24,6 +31,35 @@ export function visualDir(dir: string): string {
 
 export function agentEntry(dir: string): string {
   return path.join(visualDir(dir), "entry.tsx");
+}
+
+/** Arahan tersimpan di <video>/visual/directions.json, urut dari yang paling lama. */
+export function loadDirections(dir: string): VisualDirection[] {
+  const raw = readJsonFile<Partial<VisualDirection>[]>(path.join(visualDir(dir), "directions.json"), []);
+  return (Array.isArray(raw) ? raw : []).filter(
+    (item): item is VisualDirection => typeof item?.at === "string" && typeof item.text === "string",
+  );
+}
+
+/**
+ * Bagian brief berisi arahan user: arahan baru (kalau ada) + semua arahan sebelumnya yang tetap berlaku.
+ * String kosong kalau belum pernah ada arahan.
+ */
+export function directionsSection(earlier: VisualDirection[], next: string | null): string {
+  const lines: string[] = [];
+  if (next) {
+    lines.push("### Arahan baru (kerjakan sekarang)", ...next.split(/\r?\n/).map((line) => `> ${line}`.trimEnd()));
+  }
+  if (earlier.length > 0) {
+    if (lines.length > 0) lines.push("");
+    lines.push(
+      next
+        ? "### Arahan sebelumnya (sudah diterapkan dan TETAP berlaku; jangan dibatalkan kecuali arahan baru jelas menggantinya)"
+        : "### Arahan dari user (TETAP berlaku)",
+      ...earlier.map((item, i) => `${i + 1}. (${item.at.slice(0, 10)}) ${item.text.trim().replace(/\s*\n\s*/g, " ")}`),
+    );
+  }
+  return lines.join("\n");
 }
 
 /** Path relatif root proyek dengan slash maju (format aturan izin Claude Code & perintah di BRIEF). */
@@ -86,7 +122,11 @@ function beatTable(beats: Beat[]): string {
   return rows.join("\n\n");
 }
 
-export function buildBrief(job: AgentVisualJob, beats: Beat[]): string {
+/** Penamaan beat yang dipakai user (dashboard/naskah) saat menulis arahan, mis. "babak 2". */
+const BEAT_NAMES = "Penamaan di dashboard: Beat 0 = Pembuka, Beat N = Babak N, beat terakhir = Penutup.";
+
+/** `directions`: hasil `directionsSection` (kosong = belum ada arahan user). */
+export function buildBrief(job: AgentVisualJob, beats: Beat[], directions = ""): string {
   const { id, props } = job;
   const totalFrames = beats.reduce((sum, beat) => sum + beat.durationInFrames, 0);
   const dir = rel(visualDir(job.dir));
@@ -140,6 +180,16 @@ ${beatTable(beats)}
     di y 420–640. Di bawahnya tunjukkan maskot memakai produknya secara natural dengan warna brand
     (${[props.brand.primary, props.brand.secondary].filter(Boolean).join(", ") || "palette accent"}). Jangan menggambar logo sendiri.`
       : ""
+  }${
+    directions
+      ? `
+
+## Arahan visual dari user (wajib)
+Kalau bertentangan dengan aturan sutradara di atas, arahan user yang menang; aturan teknis di bawah tetap wajib.
+${BEAT_NAMES}
+
+${directions}`
+      : ""
   }
 
 ## Teknis (wajib)
@@ -169,6 +219,47 @@ maskot hidup → kamera → anotasi → detail hiasan.
 4. Perbaiki yang terlalu kecil/kosong, tertutup header/caption, warna tenggelam, tidak sinkron, kaku, atau tampak generik.
    Tambah anotasi & detail bertahap per babak; cek tipe setelah tiap perubahan besar. Maksimal 3 putaran review.
 5. Selesai: balas ringkasan 3 baris (dunia, upgrade per babak, catatan).
+
+Izin shell hanya untuk dua perintah di atas. Jalankan PERSIS seperti tertulis dari folder kerja saat ini:
+tanpa \`cd\`, tanpa \`&&\`/\`;\`, tanpa path absolut, tanpa pipe. Perintah lain otomatis ditolak.
+`;
+}
+
+/**
+ * Prompt tuning: revisi Visual.tsx yang sudah ada mengikuti arahan user, tanpa membuat ulang dari nol.
+ * Brief lengkap (BRIEF.md, sudah berisi arahan) tetap jadi acuan aturan & timing.
+ */
+function buildRevisionBrief(job: AgentVisualJob, directions: string): string {
+  const dir = rel(visualDir(job.dir));
+  const minutes = Math.max(10, job.config.llm.agentTimeoutMinutes - 10);
+  return `# Tugas: revisi animasi video "${job.props.script.title}" sesuai arahan user
+
+Animasi video ini SUDAH ADA di \`${dir}/Visual.tsx\` (+ file pendukung di folder yang sama). Ubah sesuai arahan baru
+di bawah. Pertahankan semua yang tidak disebut arahan: dunia, maskot, kamera, sinkron kata & efek suara, dan babak
+lain tetap seperti sekarang. Jangan menulis ulang dari nol; ubah seperlunya.
+
+## Arahan
+${BEAT_NAMES}
+
+${directions}
+
+## Acuan (wajib dipatuhi)
+- Brief lengkap: \`${dir}/BRIEF.md\` (aturan sutradara, teknis, zona layar, frame cover, kartu Follow, timing per beat).
+  Semua aturannya tetap berlaku; arahan user menang kalau bertentangan dengan aturan sutradara, aturan teknis tetap wajib.
+- Kit: \`src/remotion/agent/KIT.md\`. Timing: \`${dir}/timeline.json\` (sama dengan \`props.beats\`).
+- Hanya ubah file di \`${dir}/\`; jangan ubah \`entry.tsx\`, \`tsconfig.json\`, \`timeline.json\`, \`BRIEF.md\`, \`directions.json\`.
+
+## Waktu
+Kamu punya sekitar **${minutes} menit**; setelah itu proses dihentikan dan \`Visual.tsx\` apa adanya yang dipakai. Jadi
+selalu jaga Visual.tsx dalam keadaan lolos typecheck & bisa dirender.
+
+## Proses (wajib, jangan dilewati)
+1. Baca Visual.tsx (storyboard di komentar atasnya) dan file pendukung yang relevan; tentukan bagian mana yang berubah.
+2. Ubah seperlunya dan perbarui komentar storyboard. Cek tipe: \`npx tsc --noEmit -p ${dir}/tsconfig.json\` → perbaiki sampai bersih.
+3. Review visual: \`npx tsx src/cli/index.ts stills ${job.id} <frame1,frame2,...>\` (maks. 8 frame per panggilan; hasil
+   540×960 di \`${dir}/stills/f<frame>.png\`). Pilih frame yang disentuh arahan, lalu LIHAT setiap PNG dengan Read:
+   arahannya harus terlihat jelas dan bagian lain tidak rusak. Maksimal 2 putaran review.
+4. Selesai: balas ringkasan 3 baris (apa yang diubah untuk tiap poin arahan, catatan).
 
 Izin shell hanya untuk dua perintah di atas. Jalankan PERSIS seperti tertulis dari folder kerja saat ini:
 tanpa \`cd\`, tanpa \`&&\`/\`;\`, tanpa path absolut, tanpa pipe. Perintah lain otomatis ditolak.
@@ -236,17 +327,64 @@ async function validate(job: AgentVisualJob, beats: Beat[]): Promise<string | nu
   return null;
 }
 
+/** Isi folder visual (tanpa stills) sebelum revisi, supaya bisa dikembalikan kalau revisinya gagal. */
+function snapshotVisual(dir: string): Map<string, Buffer> {
+  const root = visualDir(dir);
+  const files = fs.readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
+    (file) => file.split(path.sep)[0] !== "stills" && fs.statSync(path.join(root, file)).isFile(),
+  );
+  return new Map(files.map((file) => [file, fs.readFileSync(path.join(root, file))]));
+}
+
+function restoreVisual(dir: string, snapshot: Map<string, Buffer>): void {
+  const root = visualDir(dir);
+  for (const file of fs.readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    const full = path.join(root, file);
+    if (file.split(path.sep)[0] !== "stills" && !snapshot.has(file) && fs.statSync(full).isFile()) fs.rmSync(full);
+  }
+  for (const [file, content] of snapshot) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  }
+}
+
 /**
  * Engine "agent": Claude Code menulis output/<id>/visual/Visual.tsx (animasi custom 2D/3D) berdasarkan naskah
  * dan timing kata, mengecek hasilnya sendiri lewat still, lalu pipeline memvalidasi (typecheck + render uji).
  * Mengembalikan entry point Remotion untuk render final; melempar error kalau tetap gagal setelah perbaikan.
+ *
+ * Tuning (`job.direction`): kalau Visual.tsx sudah ada, agent merevisinya sesuai arahan (bagian lain dipertahankan);
+ * kalau revisi gagal, folder visual dikembalikan seperti sebelumnya. Arahan yang berhasil diterapkan disimpan di
+ * visual/directions.json dan ikut di setiap brief berikutnya supaya tuning lama tidak hilang diam-diam.
  */
 export async function createAgentVisual(job: AgentVisualJob): Promise<string> {
   const beats = buildBeats(job.props.script, job.props.timings);
+  const direction = job.direction?.trim() || null;
+  const earlier = loadDirections(job.dir);
+  const snapshot = direction && fs.existsSync(path.join(visualDir(job.dir), "Visual.tsx")) ? snapshotVisual(job.dir) : null;
   writeScaffold(job, beats);
-  const brief = buildBrief(job, beats);
+  const directions = directionsSection(earlier, direction);
+  const brief = buildBrief(job, beats, directions);
   fs.writeFileSync(path.join(visualDir(job.dir), "BRIEF.md"), brief, "utf8");
+  try {
+    const entry = snapshot
+      ? await runAgentRounds(job, beats, buildRevisionBrief(job, directions), "revisi animasi sesuai arahan")
+      : await runAgentRounds(job, beats, brief, "animasi custom (Visual.tsx)");
+    if (direction) {
+      writeJsonFile(path.join(visualDir(job.dir), "directions.json"), [...earlier, { at: new Date().toISOString(), text: direction }]);
+    }
+    return entry;
+  } catch (error) {
+    if (snapshot) {
+      restoreVisual(job.dir, snapshot);
+      log.warn("Revisi animasi gagal: Visual.tsx dikembalikan ke versi sebelum arahan ini.");
+    }
+    throw error;
+  }
+}
 
+/** Putaran agent + validasi otomatis + perbaikan; `brief` = prompt awal (juga konteks ulang kalau sesi tidak bisa dilanjutkan). */
+async function runAgentRounds(job: AgentVisualJob, beats: Beat[], brief: string, label: string): Promise<string> {
   let prompt = brief;
   let sessionId: string | null = null;
   // Satu anggaran waktu untuk semua putaran, supaya siklus autopilot terjadwal tetap selesai tepat waktu.
@@ -255,7 +393,7 @@ export async function createAgentVisual(job: AgentVisualJob): Promise<string> {
     try {
       const result = await runAgentTask(
         {
-          label: round === 0 ? "animasi custom (Visual.tsx)" : `perbaikan animasi #${round}`,
+          label: round === 0 ? label : `perbaikan animasi #${round}`,
           prompt,
           cwd: paths.root,
           allowedTools: allowedTools(job),

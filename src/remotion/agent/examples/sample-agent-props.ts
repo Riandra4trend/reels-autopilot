@@ -30,7 +30,7 @@ const scenes: Scene[] = [
     visual:
       "Frame pertama: maskot sudah memadatkan jalur tanah di antara rumah dan warung dengan alat tumbuk. Kamera rendah mendekat, lalu naik memperlihatkan rumah, warung, dan jalur tanah di antaranya. Saat 'jalan': chip ✓ dan callout TANAH.",
     kicker: "BIKIN JALAN DARI NOL",
-    title: "Versi 1:",
+    title: "Jalan tanah",
     term: "jalan tanah",
     keywords: ["tanah", "jalan"],
     sfx: [

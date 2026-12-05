@@ -66,7 +66,14 @@ function tuningOf(choice) {
 
 function buildChoice(option, tuning) {
   if (option.provider === "gemini") {
-    return { provider: "gemini", voice: option.id, model: tuning.model, style: tuning.style, emphasis: tuning.emphasis };
+    return {
+      provider: "gemini",
+      voice: option.id,
+      model: tuning.model,
+      style: tuning.style,
+      emphasis: tuning.emphasis,
+      contextual: Boolean(tuning.contextual),
+    };
   }
   if (option.provider === "edge") return { provider: "edge", name: option.id, rate: tuning.rate, pitch: tuning.pitch };
   return {
@@ -77,6 +84,7 @@ function buildChoice(option, tuning) {
     similarity: tuning.similarity,
     style: tuning.style,
     speed: tuning.speed,
+    contextual: Boolean(tuning.contextual),
   };
 }
 
@@ -84,10 +92,13 @@ function buildChoice(option, tuning) {
 function tuningSummary(choice) {
   if (choice.provider === "gemini") {
     const style = choice.style?.trim() ? `Gaya: ${excerpt(choice.style)}` : "Gaya bawaan";
-    return choice.emphasis ? `${style} · kata kunci ditekankan` : style;
+    const parts = [style, choice.emphasis && "kata kunci ditekankan", choice.contextual && "intonasi ikut konteks"].filter(Boolean);
+    return parts.join(" · ");
   }
   if (choice.provider === "edge") return `Tempo ${choice.rate} · Nada ${choice.pitch}`;
-  return `Stabilitas ${decimal(choice.stability)} · Kemiripan ${decimal(choice.similarity)} · Gaya ${decimal(choice.style)} · Kecepatan ${decimal(choice.speed)}`;
+  const contextual = choice.contextual ? " · intonasi ikut konteks" : "";
+  if (choice.model?.startsWith("eleven_v4")) return `${choice.model} · Stabilitas ${decimal(choice.stability)} · Kemiripan ${decimal(choice.similarity)}${contextual}`;
+  return `Stabilitas ${decimal(choice.stability)} · Kemiripan ${decimal(choice.similarity)} · Gaya ${decimal(choice.style)} · Kecepatan ${decimal(choice.speed)}${contextual}`;
 }
 
 const parseSigned = (text) => {
@@ -228,6 +239,7 @@ export async function render(root, ctx) {
           outcome,
           job.state === "failed" && callout("err", `${kind} gagal`, h("p", { class: "pre", text: job.error ?? "Tanpa keterangan." })),
           job.state === "canceled" && callout("info", `${kind} dibatalkan`, null),
+          job.state === "interrupted" && callout("warn", `${kind} terputus`, h("p", { text: job.error ?? "" })),
         );
         if (job.state !== "running" && !ended) {
           ended = true;
@@ -399,11 +411,21 @@ export async function render(root, ctx) {
         tuning.emphasis = emphasis.input.checked;
         onChoiceChange(false);
       });
+      const contextual = toggle(
+        "Intonasi ikut konteks",
+        tuning.contextual,
+        {},
+        "Sebelum merekam take, Claude mengarahkan intonasi tiap babak sesuai isinya (kesal di masalah, semangat di solusi, bangga menyebut istilah …) mengikuti pola narator patokan. Tambah ±30–60 detik per take; cuplikan gaya tidak memakainya.",
+      );
+      contextual.input.addEventListener("change", () => {
+        tuning.contextual = contextual.input.checked;
+        onChoiceChange(false);
+      });
       counter.textContent = `${countChars(area.value)}/${MAX_STYLE} karakter. Arahan cara membaca dalam bahasa bebas; kosongkan untuk gaya bawaan.`;
       renderChips();
       const styleField = field("Gaya bicara", area, counter);
       styleField.append(chips);
-      mount(tuningEl, styleField, emphasis.el);
+      mount(tuningEl, styleField, emphasis.el, contextual.el);
       return;
     }
     if (option.provider === "edge") {
@@ -448,7 +470,23 @@ export async function render(root, ctx) {
       wrap.querySelector("label").append(" ", out);
       return wrap;
     });
-    mount(tuningEl, h("div", { class: "grid-2" }, sliders));
+    const tagModel = /^eleven_v[34]/.test(tuning.model ?? "");
+    const contextual = toggle(
+      "Intonasi ikut konteks",
+      tuning.contextual && tagModel,
+      { disabled: !tagModel },
+      tagModel
+        ? "Sebelum merekam take, Claude menyisipkan audio tag [ … ] di tiap babak sesuai isinya (kesal di masalah, semangat di solusi, bangga menyebut istilah …) mengikuti pola narator patokan."
+        : `Butuh model eleven_v4 atau eleven_v3 (sekarang ${tuning.model}).`,
+    );
+    contextual.input.addEventListener("change", () => {
+      tuning.contextual = contextual.input.checked;
+      onChoiceChange(false);
+    });
+    const v4Note =
+      tuning.model?.startsWith("eleven_v4") &&
+      h("p", { class: "hint", text: "Eleven v4: Gaya diabaikan; Kecepatan diterapkan sesudah rekaman (tempo diubah tanpa mengubah nada)." });
+    mount(tuningEl, h("div", { class: "grid-2" }, sliders), v4Note, contextual.el);
   };
 
   const renderDefaultRow = () => {

@@ -5,8 +5,9 @@ import { log } from "../../core/log";
 import { paths } from "../../core/paths";
 import type { SceneTiming } from "../../shared/script-schema";
 import { measureLoudness } from "../loudness";
-import { joinAudio, type NarrationPart, speechBounds } from "./audio";
+import { capPauses, joinAudio, type NarrationPart, speechBounds } from "./audio";
 import { choiceLabel, type VoiceChoice, voiceChoiceFor } from "./choice";
+import { directIntonation, supportsAudioTags, tagIntonation } from "./director";
 import { buildNarration, segmentScenes, type TimedSpan, type TokenTime } from "./narration";
 import { lockedSlogan, sloganFile } from "./slogan";
 import { type Synthesizer, synthesize, tokenTimes } from "./synthesize";
@@ -46,6 +47,11 @@ const CTA_GAP_MS = 400;
 const BODY_LEAD_MS = 150;
 /** Penyesuaian kenyaringan klip penutup terhadap badan narasi dibatasi segini. */
 const MAX_GAIN_DB = 12;
+/**
+ * Intonasi ikut konteks: tiap giliran bicara Gemini diberi hening sendiri di awal/akhir (bisa sampai 2 detik), jadi
+ * jeda di atas batas ini dipendekkan. Jeda antarkalimat narator patokan ±0,3 detik.
+ */
+const MAX_TURN_PAUSE_MS = 350;
 
 type Part = NarrationPart & { times: TokenTime[] };
 
@@ -53,14 +59,26 @@ type Part = NarrationPart & { times: TokenTime[] };
 async function bodyPart(text: NarrationText, choice: VoiceChoice, dir: string, config: AppConfig, synth: Synthesizer): Promise<Part | null> {
   const { text: plain, tokens } = buildNarration(text.scenes);
   if (tokens.length === 0) return null;
-  // Gemini tidak memberi timing per karakter (diselaraskan Whisper), jadi teksnya boleh beda huruf besar-kecil.
-  const spoken =
-    choice.provider === "gemini" && choice.emphasis
-      ? buildNarration(text.scenes.map((scene, index) => emphasize(scene, text.keywords[index] ?? []))).text
-      : plain;
-  log.step(`Voiceover (${choiceLabel(choice)})...`);
-  const synthesis = await synth(choice, spoken, dir, config);
-  const file = path.join(dir, synthesis.file);
+  // Gemini dan narasi dengan audio tag tidak memakai timing per karakter (diselaraskan Whisper), jadi teksnya boleh
+  // beda huruf besar-kecil dan boleh berisi tag: timing tetap dicocokkan ke kata naskah.
+  const gemini = choice.provider === "gemini" ? choice : null;
+  const eleven = choice.provider === "elevenlabs" && choice.contextual ? choice : null;
+  if (eleven && !supportsAudioTags(eleven.model)) {
+    throw new Error(`Intonasi ikut konteks ElevenLabs butuh model eleven_v4 atau eleven_v3 (sekarang ${eleven.model}, yang membacakan tag [ … ]).`);
+  }
+  const scenes = gemini?.emphasis ? text.scenes.map((scene, index) => emphasize(scene, text.keywords[index] ?? [])) : text.scenes;
+  const turns = gemini?.contextual ? await directIntonation(scenes, gemini.style, config) : undefined;
+  const tagged = eleven ? await tagIntonation(text.scenes, config) : null;
+  const spoken = turns ? turns.map((turn) => turn.text).join(" ") : (tagged ?? (gemini?.emphasis ? buildNarration(scenes).text : plain));
+  log.step(`Voiceover (${choiceLabel(choice)}${turns || tagged ? ", intonasi ikut konteks" : ""})...`);
+  const synthesis = await synth(choice, spoken, dir, config, turns);
+  let file = path.join(dir, synthesis.file);
+  if (turns) {
+    const capped = path.join(dir, "rapat.wav");
+    const shortened = await capPauses(file, capped, MAX_TURN_PAUSE_MS);
+    log.info(`${shortened} jeda antar-giliran dipendekkan jadi maks ${MAX_TURN_PAUSE_MS} ms.`);
+    file = capped;
+  }
   const bounds = await speechBounds(file, { leadMs: BODY_LEAD_MS });
   const times = await tokenTimes(file, synthesis.spans, tokens, bounds.endMs, config.account.language);
   return { file, startMs: bounds.startMs, endMs: bounds.endMs, gainDb: 0, times };

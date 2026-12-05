@@ -183,6 +183,7 @@ function notifyJobEnd(job) {
           : { label: "Lihat proses", href: `#/proses/${encodeURIComponent(job.id)}` };
   if (job.state === "done") toast(`${kind} selesai: ${job.title}`, "ok", action);
   else if (job.state === "failed") toast(`${kind} gagal: ${job.title}${job.error ? `\n${job.error}` : ""}`, "err", action);
+  else if (job.state === "interrupted") toast(`${kind} terputus: ${job.title}${job.error ? `\n${job.error}` : ""}`, "info", action);
   else toast(`${kind} dibatalkan: ${job.title}`, "info", action);
 }
 

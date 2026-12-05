@@ -6,6 +6,7 @@ import { paths } from "../core/paths";
 import { connectedPlatforms } from "./accounts";
 import { recentTitles, type VideoRecord } from "./history";
 import { markQueuedIdeaDone, peekQueuedIdea } from "./idea-queue";
+import { splitInspiration } from "./inspiration";
 import { produceVideo } from "./produce";
 import { publishVideo } from "./publish";
 import { brainstormIdeas, pickBestIdea } from "./script";
@@ -62,8 +63,20 @@ export async function runAutopilot(options: AutopilotOptions, config: AppConfig 
       log.warn("Belum ada akun tujuan yang terhubung (npm run ui → Akun). Video tetap dibuat tapi tidak diposting.");
     }
     const { idea, fromQueue } = await chooseIdea(config);
+    // Baris antrian boleh berisi link Reel Instagram (+ arahan): isinya jadi bahan naskah.
+    const { idea: brief, url } = splitInspiration(idea);
     const record = await produceVideo(
-      { idea, brand: null, refId: null, theme: null, research: null, voice: null, engine: options.engine, source: "autopilot" },
+      {
+        idea: brief,
+        brand: null,
+        refId: null,
+        inspirationUrl: url,
+        theme: null,
+        research: null,
+        voice: null,
+        engine: options.engine,
+        source: "autopilot",
+      },
       config,
     );
     if (fromQueue) markQueuedIdeaDone(paths.ideasQueue, paths.ideasDone, idea, record.id);

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { type AutomaticSpeechRecognitionPipeline, env, pipeline } from "@huggingface/transformers";
+import { type AutomaticSpeechRecognitionPipeline, env, pipeline, Tensor } from "@huggingface/transformers";
+import { z } from "zod";
 import { log } from "../../core/log";
 import { paths } from "../../core/paths";
 import { normalizeWord } from "../../shared/beats";
@@ -36,6 +37,8 @@ const FRAME_S = 0.02;
 const MIN_PAUSE_S = 0.14;
 /** Frame dianggap hening kalau lebih pelan dari puncak audio dikurangi sekian dB. */
 const SILENCE_BELOW_PEAK_DB = 35;
+/** Keyakinan minimum deteksi bahasa; di bawahnya audio dianggap tanpa ucapan (mis. hanya musik). */
+const MIN_LANGUAGE_PROBABILITY = 0.5;
 
 let transcriber: Promise<AutomaticSpeechRecognitionPipeline> | null = null;
 
@@ -97,15 +100,20 @@ export function pauseCuts(samples: Float32Array, sampleRate: number): number[] {
   return cuts;
 }
 
-export async function transcribeWords(file: string, language: "id" | "en"): Promise<HeardWord[]> {
-  const [asr, audio] = await Promise.all([loadTranscriber(), decodeMono16k(file)]);
+/**
+ * Kata yang terdengar beserta waktunya. `language` = kode bahasa Whisper (mis. "id", "en"); `limitMs` membatasi
+ * bagian awal audio yang ditranskripsi.
+ */
+export async function transcribeWords(file: string, language: string, limitMs?: number): Promise<HeardWord[]> {
+  const [asr, decoded] = await Promise.all([loadTranscriber(), decodeMono16k(file)]);
+  const audio = limitMs === undefined ? decoded : decoded.subarray(0, Math.round((limitMs / 1000) * SAMPLE_RATE));
   const bounds = [0, ...pauseCuts(audio, SAMPLE_RATE), audio.length];
   const words: HeardWord[] = [];
   for (let index = 0; index + 1 < bounds.length; index++) {
     const offsetMs = (bounds[index] / SAMPLE_RATE) * 1000;
     const segmentMs = ((bounds[index + 1] - bounds[index]) / SAMPLE_RATE) * 1000;
     const output = await asr(audio.subarray(bounds[index], bounds[index + 1]), {
-      language: language === "id" ? "indonesian" : "english",
+      language,
       task: "transcribe",
       return_timestamps: "word",
     });
@@ -121,6 +129,27 @@ export async function transcribeWords(file: string, language: "id" | "en"): Prom
     }
   }
   return words;
+}
+
+const LanguageTokensSchema = z.object({ decoder_start_token_id: z.number(), lang_to_id: z.record(z.string(), z.number()) });
+
+/**
+ * Bahasa yang diucapkan di 30 detik pertama (kode Whisper, mis. "en", "id"): token bahasa paling mungkin di langkah
+ * pertama decoder, cara Whisper mendeteksi bahasa (transformers.js belum menyediakannya). null kalau tidak yakin,
+ * mis. audio hanya musik.
+ */
+export async function detectSpokenLanguage(file: string): Promise<string | null> {
+  const [asr, audio] = await Promise.all([loadTranscriber(), decodeMono16k(file)]);
+  const tokens = LanguageTokensSchema.parse(asr.model.generation_config);
+  const inputs = await asr.processor(audio.subarray(0, 30 * SAMPLE_RATE));
+  const start = new Tensor("int64", BigInt64Array.of(BigInt(tokens.decoder_start_token_id)), [1, 1]);
+  const { logits } = (await asr.model.forward({ ...inputs, decoder_input_ids: start })) as { logits: Tensor };
+  const scores = logits.data as Float32Array;
+  const next = scores.subarray(scores.length - (logits.dims.at(-1) ?? scores.length));
+  const languages = Object.entries(tokens.lang_to_id).map(([token, id]) => ({ code: token.slice(2, -2), logit: next[id] }));
+  const best = languages.reduce((top, item) => (item.logit > top.logit ? item : top));
+  const total = languages.reduce((sum, item) => sum + Math.exp(item.logit - best.logit), 0);
+  return 1 / total >= MIN_LANGUAGE_PROBABILITY ? best.code : null;
 }
 
 function editDistance(a: string, b: string): number {

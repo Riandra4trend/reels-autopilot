@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import spawn from "cross-spawn";
 import type { AppConfig } from "../core/config";
+import { findOnPath } from "../core/files";
 import { log } from "../core/log";
 
 export type LlmProvider = "claude" | "omp";
@@ -31,17 +32,6 @@ export type LlmResult = {
 type ResolvedProvider = { provider: LlmProvider; bin: string };
 
 let resolvedCache: ResolvedProvider | null = null;
-
-function findOnPath(names: string[]): string | null {
-  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  return null;
-}
 
 /** Bandingkan "2.1.317" vs "2.1.40" secara numerik. */
 function compareVersions(a: string, b: string): number {

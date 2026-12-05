@@ -91,7 +91,7 @@ async function voicesView(refresh: boolean) {
     options: voiceCache.options,
     stylePresets: STYLE_PRESETS,
     templates: {
-      gemini: { model: gemini.model, style: gemini.style, emphasis: gemini.emphasis },
+      gemini: { model: gemini.model, style: gemini.style, emphasis: gemini.emphasis, contextual: gemini.contextual },
       edge: { rate: edge.rate, pitch: edge.pitch },
       elevenlabs: {
         model: elevenlabs.model,
@@ -99,6 +99,7 @@ async function voicesView(refresh: boolean) {
         similarity: elevenlabs.similarity,
         style: elevenlabs.style,
         speed: elevenlabs.speed,
+        contextual: elevenlabs.contextual,
       },
     },
     providers: { gemini: Boolean(process.env.GEMINI_API_KEY), elevenlabs: Boolean(process.env.ELEVENLABS_API_KEY), edge: true },

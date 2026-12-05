@@ -5,7 +5,8 @@ import { type Scene, type VideoScript, VideoScriptSchema } from "../shared/scrip
 import type { BrandProfile } from "./brands";
 import { normalizeHashtags } from "./caption";
 import { closingLine, ctaLine, withoutFollowCta } from "./cta";
-import { brainstormPrompt, brandAnglesPrompt, scriptPrompt, targetWords, WORDS_PER_SECOND, WRITER_SYSTEM } from "./prompts";
+import type { Inspiration } from "./inspiration";
+import { brainstormPrompt, brandAnglesPrompt, type ScriptRevision, scriptPrompt, targetWords, WORDS_PER_SECOND, WRITER_SYSTEM } from "./prompts";
 import { generateStructured, type StructuredResult } from "./structured";
 
 const countWords = (text: string) => text.split(/\s+/).filter(Boolean).length;
@@ -157,14 +158,17 @@ export type WriteScriptInput = {
   idea: string;
   brand: BrandProfile | null;
   reference: VideoScript | null;
+  inspiration: Inspiration | null;
   avoidTitles: string[];
   research: boolean;
+  /** Naskah yang direvisi + arahan user; null = tulis naskah baru. */
+  revision: ScriptRevision | null;
 };
 
 export async function writeScript(input: WriteScriptInput): Promise<StructuredResult<VideoScript>> {
   const result = await generateStructured(
     {
-      label: "naskah video",
+      label: input.revision ? "revisi naskah" : "naskah video",
       system: WRITER_SYSTEM,
       prompt: scriptPrompt(input),
       schema: VideoScriptSchema,

@@ -78,6 +78,9 @@ const MIME: Record<string, string> = {
   ".ogg": "audio/ogg",
 };
 
+/** Ukuran maksimum satu respons Range; pemutar video meminta potongan berikutnya sendiri. */
+const MAX_RANGE_BYTES = 4 * 1_048_576;
+
 /** Kirim file statis; Range didukung supaya video bisa di-seek di player. */
 export function sendFile(req: IncomingMessage, res: ServerResponse, file: string): void {
   let stat: fs.Stats;
@@ -110,6 +113,9 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
       res.end();
       return;
     }
+    // Potongan dibaca utuh lalu file langsung ditutup: stream yang tertahan pemutar video (dijeda, buffer penuh)
+    // menahan file tetap terbuka, dan di Windows video.mp4 jadi tidak bisa diganti hasil render ulang.
+    end = Math.min(end, start + MAX_RANGE_BYTES - 1);
     status = 206;
   }
   res.writeHead(status, {
@@ -119,6 +125,17 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
   });
   if (req.method === "HEAD" || stat.size === 0) {
     res.end();
+    return;
+  }
+  if (status === 206) {
+    const chunk = Buffer.alloc(end - start + 1);
+    const fd = fs.openSync(file, "r");
+    try {
+      fs.readSync(fd, chunk, 0, chunk.length, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    res.end(chunk);
     return;
   }
   fs.createReadStream(file, { start, end })

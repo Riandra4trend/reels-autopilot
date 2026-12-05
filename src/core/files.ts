@@ -14,6 +14,18 @@ export function writeJsonFile(file: string, value: unknown): void {
   fs.renameSync(tmp, file);
 }
 
+/** File program pertama yang ketemu di folder-folder PATH. */
+export function findOnPath(names: string[]): string | null {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 /** "Kenapa Tutup Botol 21 Gerigi?" -> "kenapa-tutup-botol-21-gerigi" */
 export function slugify(text: string, maxLength = 48): string {
   const slug = text

@@ -110,7 +110,7 @@ export async function render(root, ctx) {
           narrationBadge(draft.narration),
         ),
       ),
-      h("div", { class: "draft-actions" }, h("a", { class: "btn btn-sm", href }, icon("edit", 14), "Buka"), del),
+      h("div", { class: "draft-actions" }, continueLink(draft), h("a", { class: "btn btn-sm", href }, icon("edit", 14), "Buka"), del),
     );
   };
 
@@ -154,6 +154,21 @@ export async function render(root, ctx) {
   });
 
   await load();
+}
+
+/**
+ * Tombol lanjut ke tahap yang tertinggal (sesi sebelumnya berhenti setelah naskah/suara): take siap → tahap Video,
+ * sudah ada take → tahap Suara. Naskah yang masih error atau belum direkam dibuka lewat tombol Buka saja.
+ */
+function continueLink(draft) {
+  const narration = draft.narration;
+  if (draft.errors > 0 || draft.activeJobId || !narration) return null;
+  const base = `#/naskah/${encodeURIComponent(draft.id)}`;
+  if (narration.chosenTake != null && narration.ready) {
+    return h("a", { class: "btn btn-sm btn-primary", href: `${base}/video` }, icon("video", 14), "Lanjut ke Video");
+  }
+  if (narration.takes > 0) return h("a", { class: "btn btn-sm btn-primary", href: `${base}/suara` }, icon("mic", 14), "Lanjut ke Suara");
+  return null;
 }
 
 /** Status tahap Suara: belum ada take / take yang dipakai / take pilihan sudah basi. */

@@ -7,9 +7,18 @@ API key).
 
 - **Hook di depan, ajakan follow di belakang.** Pembuka selalu berpola *"Kalau kamu …, kamu udah punya …"*,
   penutup *"Selamat, kamu udah bikin …"* lalu kalimat follow dari config, mis. *"Ingin tahu informasi menarik
-  lainnya? Ayo follow @akunkamu!"* bersama kartu follow.
+  lainnya? Ayo follow @akunkamu!"* bersama kartu follow. Benda yang jauh dari keseharian (rig minyak, es di gurun)
+  dibuka dari situasi sehari-hari yang bikin kamu butuh benda itu (*"Kalau kamu isi bensin ke motor, …"* → *"Tapi
+  bensinnya habis, dan minyaknya ada jauh di tengah laut"*), lalu alurnya mengikuti urutan pembuatan asli dari
+  langkah paling awal tanpa lompatan. Yang disebut di pembuka adalah apa adanya versi paling sederhana (*"kamu udah
+  punya jalur roda"*, bukan *"rel kereta"*; *"sumber air sendiri"*, bukan *"PDAM"*); nama benda aslinya baru muncul
+  saat benda itu benar-benar jadi, di babak akhir atau penutup.
 - **Claude** riset fakta (web search), menulis naskah babak demi babak (*Tapi… → Jadi kamu… → Ini namanya…*),
   header tiap babak, kata kunci caption, efek suara, arahan visual, caption & hashtag.
+- **Ide dari video referensi**: tempel link Reel Instagram (bahasa Inggris, Indonesia, atau lainnya). Videonya
+  ditonton Gemini (transkrip, terjemahan, isi gambar, teks di layar) atau ditranskripsi Whisper lokal, lalu Claude
+  menulis versi kita sendiri dalam format "bikin dari nol" berbahasa Indonesia — bukan menjiplak, dan faktanya dicek
+  ulang.
 - **Animasi 3D custom (engine `agent`)**: Claude Code menulis animasi Remotion khusus untuk tiap video — satu
   diorama low-poly yang terus di-upgrade, dengan **maskot** yang mengerjakan setiap aksi dan bereaksi pada setiap
   masalah, kamera yang terus bergerak, label, chip status, burst komik, dan panah. Claude me-review hasilnya sendiri
@@ -80,9 +89,11 @@ npm start       # atau menu interaktif di terminal
 
 Di dashboard, bikin video jalan tiga tahap (penunjuk tahap ada di atas halaman naskah):
 
-1. **Naskah** — **Buat video → Tulis naskah**: ketik bendanya (boleh ditambah poin yang wajib masuk) atau pilih
-   brand, lalu Claude menulis naskahnya. Baca dan edit di halaman **Naskah** (judul, caption, hashtag, narasi tiap
-   babak, kata kunci, efek suara, urutan babak), lalu **Lanjut ke Suara**.
+1. **Naskah** — **Buat video → Tulis naskah**: ketik bendanya (boleh ditambah poin yang wajib masuk), tempel link
+   Reel Instagram sebagai **video referensi**, atau pilih brand, lalu Claude menulis naskahnya. Baca dan edit di
+   halaman **Naskah** (judul, caption, hashtag, narasi tiap babak, kata kunci, efek suara, urutan babak), atau minta
+   Claude merevisinya lewat kartu **Tuning naskah** (lihat [Tuning naskah](#tuning-naskah-revisi-dengan-ai)), lalu
+   **Lanjut ke Suara**.
 2. **Suara** — pilih suara dan cara bicaranya, dengarkan **cuplikan gaya bicara** (pembuka + babak pertama dengan
    beberapa gaya Gemini sekaligus), kunci **slogan penutup**, lalu **Rekam take** (±1–2 menit). Bandingkan take-nya
    (klik nama babak untuk lompat ke babak itu) dan **Pakai take ini** untuk yang terbaik.
@@ -97,6 +108,8 @@ Versi perintah langsung:
 
 ```powershell
 npm run script -- "bikin kamar mandi dari nol, wajib bahas pipa S dan siapa penemunya"   # tahap 1: naskah saja
+npm run revise -- 20261126-101500-bikin-kamar-mandi-dari-nol "pembukanya mulai dari kamu kebelet di kemah"  # tuning naskah
+npm run script -- --url https://www.instagram.com/reel/ABC123xyz/ "fokus ke cara kerjanya"  # tahap 1 dari video referensi
 npm run take -- 20261126-101500-bikin-kamar-mandi-dari-nol                              # tahap 2: rekam take narasi
 npm run take -- 20261126-101500-bikin-kamar-mandi-dari-nol --use 2                      # tahap 2: pakai take 2
 npm run make -- --draft 20261126-101500-bikin-kamar-mandi-dari-nol                      # tahap 3: naskah + take → video
@@ -112,19 +125,40 @@ npm run upload -- <id> --to instagram,youtube   # posting ke platform tertentu (
 npm run check                    # cek koneksi Instagram, YouTube, TikTok
 npm run rerender -- <id>         # render ulang setelah mengedit visual/Visual.tsx atau props.json
 npm run rerender -- <id> --engine agent   # bikin animasi 3D untuk video yang tadinya jatuh ke template
+npm run rerender -- <id> --direction "babak 2 kapalnya lebih besar"   # tuning: Claude merevisi animasi 3D sesuai arahan, lalu render ulang
 ```
 
-Opsi `script`: `--brand <slug>` (tanpa ide = Claude memilih angle), `--ref <id>` (tiru ritme video lama),
-`--theme paper|midnight|sunset|ocean|forest|neon`, `--no-research` (tanpa web search). Naskahnya tersimpan di
+Opsi `script`: `--url <link>` (video referensi: link Reel Instagram; idenya boleh kosong, lihat di bawah), `--brand
+<slug>` (tanpa ide = Claude memilih angle), `--ref <id>` (tiru ritme video lama), `--theme
+paper|midnight|sunset|ocean|forest|neon`, `--no-research` (tanpa web search). Naskahnya tersimpan di
 `data/drafts/<id>.json`; edit di dashboard (halaman **Naskah**) atau langsung di file itu, rekam narasinya dengan
 `npm run take`, lalu lanjutkan dengan `npm run make -- --draft <id>`. Id naskah = id video nantinya, dan naskah
 beserta take-nya dihapus setelah videonya jadi (kalau gagal, semuanya tetap ada dan bisa dicoba lagi).
+
+### Video referensi dari Instagram
+
+Punya Reel orang lain yang topiknya bagus? Tempel link-nya (kolom **Video referensi** di Buat video, `--url`, atau
+langsung di teks ide/antrian ide) — boleh berbahasa Inggris, Indonesia, atau bahasa lain:
+
+1. Videonya diunduh dengan [yt-dlp](https://github.com/yt-dlp/yt-dlp). Kalau belum terpasang, aplikasi mengunduh
+   rilis resminya sendiri ke `data/tools` (checksum dicocokkan) dan memperbaruinya tiap minggu.
+2. Dengan `GEMINI_API_KEY`, Gemini (`inspiration.model`) menonton videonya: transkrip bahasa aslinya, terjemahan ke
+   bahasa akun, isi gambar per adegan, teks di layar, ringkasan, dan poin-poin faktanya. Tanpa key (atau kalau Gemini
+   sedang sibuk), bahasanya dideteksi dan suaranya ditranskripsi Whisper lokal. Yang dibaca hanya 3 menit pertama.
+3. Claude memakainya sebagai **bahan**: topik dan fakta yang benar diambil, ceritanya disusun ulang dari nol dalam
+   format kita dan bahasa akun (bukan terjemahan kalimat per kalimat), istilah & contoh disesuaikan untuk penonton
+   Indonesia, dan klaimnya dicek ulang lewat riset web. Teks ide tetap berlaku sebagai arahan tambahan.
+
+Hasil bacaannya ikut tersimpan di naskah (`inspiration`) dan tampil di editor (kartu **Video referensi**: ringkasan,
+poin, terjemahan, transkrip asli), link-nya juga dicatat di riwayat video. File videonya sendiri tidak disimpan.
+Reel dari akun publik biasanya bisa diunduh tanpa login; kalau Instagram meminta login, isi `INSTAGRAM_COOKIES_FILE`
+di `.env` (lihat `.env.example`).
 
 Opsi `take` (lihat bagian 5): `--style "<arahan gaya>"`, `--voice <id>`, `--provider gemini|edge|elevenlabs`,
 `--no-emphasis`, `--rate +10%` / `--pitch +0Hz` (Edge); `--preview [--style … --style …]` = cuplikan gaya saja;
 `--use <n>|none` = pilih take untuk video; `--list` = daftar take.
 
-Opsi `make`: `--engine agent|template`, `--brand <slug>`, `--ref <id>` (tiru ritme video lama),
+Opsi `make`: `--engine agent|template`, `--url <link>` (video referensi), `--brand <slug>`, `--ref <id>` (tiru ritme video lama),
 `--theme paper|midnight|sunset|ocean|forest|neon`, `--upload` (langsung posting, tanpa menunggu review),
 `--to <platform,...>`, `--no-research` (tanpa web search), `--no-voice`. Dengan `--draft <id>` hanya `--engine`,
 `--voice/--no-voice`, `--upload`, dan `--to` yang berlaku; ide, brand, referensi, tema, dan riset sudah ada di
@@ -150,7 +184,8 @@ Naskah yang belum dijadikan video tersimpan di `data/drafts/<id>.json`:
 
 | Field | Isi |
 | --- | --- |
-| `idea`, `brand`, `refId`, `research` | Ide yang diketik, slug brand, video referensi, dan apakah Claude riset di web |
+| `idea`, `brand`, `refId`, `research` | Ide yang diketik, slug brand, video lama yang gayanya ditiru, dan apakah Claude riset di web |
+| `inspiration` | Video referensi Instagram: link, pembuat, caption, bahasa, transkrip, terjemahan, isi gambar, teks di layar, ringkasan & poin (atau `null`) |
 | `createdAt`, `updatedAt` | Waktu naskah ditulis Claude dan terakhir disimpan |
 | `llm` | Provider, durasi, dan jumlah percobaan Claude (ikut ke riwayat video) |
 | `script` | Naskah lengkap seperti `script.json`, tapi penutupnya hanya kalimat "Selamat, kamu udah bikin …": ajakan follow dari `account.cta` ditempel otomatis saat videonya dibuat |
@@ -173,10 +208,10 @@ ditolak). Halamannya:
 
 | Halaman | Isi |
 | --- | --- |
-| **Video** | Semua video dengan cover, durasi, status review, dan status posting per platform (IG/YT/TT). Klik untuk menonton, mengedit caption & judul YouTube, memposting ke platform yang dipilih, cek status draft TikTok, render ulang, bacakan ulang, atau membuka foldernya |
+| **Video** | Semua video dengan cover, durasi, status review, dan status posting per platform (IG/YT/TT). Klik untuk menonton, mengedit caption & judul YouTube, memposting ke platform yang dipilih, cek status draft TikTok, render ulang, **tuning video** dengan arahan visual, bacakan ulang, atau membuka foldernya |
 | **Buat video** | Tahap 1: ide atau brand (termasuk profil brand baru + minta 5 angle dari Claude), referensi, tema, dan riset → Claude menulis naskah |
-| **Naskah** | Naskah yang menunggu dijadikan video, dengan penunjuk tahap **1 Naskah · 2 Suara · 3 Video**. **Naskah**: edit judul, caption, hashtag, tiap babak (narasi, header, kata kunci, efek suara, arahan animasi; tambah/hapus/urutkan babak) dengan hitungan kata ±durasi dan peringatan. **Suara**: pilih suara + cara bicara, cuplikan gaya, slogan penutup, rekam & bandingkan take, pilih satu. **Video**: gaya visual, voiceover, dan opsi langsung posting → **Buat video** |
-| **Proses** | Proses yang sedang/pernah jalan dengan log live; bisa dibatalkan |
+| **Naskah** | Naskah yang menunggu dijadikan video, dengan penunjuk tahap **1 Naskah · 2 Suara · 3 Video**. **Naskah**: edit judul, caption, hashtag, tiap babak (narasi, header, kata kunci, efek suara, arahan animasi; tambah/hapus/urutkan babak) dengan hitungan kata ±durasi dan peringatan, plus **Tuning naskah** (revisi dengan AI sesuai arahan + riwayat naskah yang bisa dikembalikan). **Suara**: pilih suara + cara bicara, cuplikan gaya, slogan penutup, rekam & bandingkan take, pilih satu. **Video**: gaya visual, voiceover, dan opsi langsung posting → **Buat video**. Di daftar naskah, tombol **Lanjut ke Suara** / **Lanjut ke Video** membuka tahap yang belum selesai |
+| **Proses** | Proses yang sedang/pernah jalan dengan log live; bisa dibatalkan. Riwayat 50 proses terakhir (status, hasil, log) tetap ada setelah dashboard ditutup |
 | **Autopilot** | Jalankan 1 siklus, edit antrian ide (`content/ideas.txt`), atur jam jadwal + pasang/hapus jadwal Windows |
 | **Akun** | Hubungkan Instagram, YouTube, dan TikTok (panduan langkah demi langkah ada di halaman itu), cek koneksi, putuskan |
 | **Pengaturan** | Bagian penting `reels.config.json` (akun, video, tujuan posting, YouTube, Instagram, autopilot) + pilih suara narator |
@@ -185,8 +220,43 @@ Proses berat (tulis naskah, bikin video, autopilot, render ulang, bacakan ulang,
 satu sebagai proses CLI terpisah, jadi dashboard tetap responsif dan proses yang dibatalkan ikut menghentikan
 Claude/Chrome di dalamnya. Rekam take, cuplikan gaya, dan rekam slogan boleh jalan berdampingan dengan proses berat
 (mis. merekam narasi naskah berikutnya selagi video lain dirender). Selama naskah sedang diproses (rekam take,
-cuplikan, atau dijadikan video), naskahnya terkunci (tidak bisa diedit/dihapus). Riwayat proses hilang kalau
-dashboard ditutup; naskah dan take tetap di `data/drafts/`, video dan hasil posting tetap di `data/history.json`.
+cuplikan, atau dijadikan video), naskahnya terkunci (tidak bisa diedit/dihapus).
+
+Semua yang sudah selesai tersimpan di disk, jadi pekerjaan bisa dilanjutkan di lain waktu: naskah dan take di
+`data/drafts/`, video dan hasil posting di `data/history.json`, riwayat proses beserta lognya di `data/jobs/`
+(`<id>.json` + `<id>.jsonl`, satu baris log per baris). Contoh: selesai menulis naskah dan merekam take hari ini,
+besok buka **Naskah** → **Lanjut ke Video**. Proses yang masih berjalan saat dashboard ditutup (Ctrl+C, jendela
+terminal ditutup, atau PC mati) ditandai **Terputus** dengan log sampai titik itu; tahap yang terputus dijalankan
+ulang dari awal tahap itu (mis. pembuatan video mulai lagi dari awal, naskah dan take tetap dipakai).
+
+### Tuning naskah (revisi dengan AI)
+
+Alur naskah kurang nyambung, pembukanya terlalu tiba-tiba, atau hook-nya kurang lucu? Di halaman **Naskah**, kartu
+**Tuning naskah** → tulis **Arahan revisi** (bebas, maks. 3000 karakter, mis. "pembukanya jangan langsung di rig:
+mulai dari motor kehabisan bensin di pinggir pantai, terus bikin kapal ke tengah laut, lalu bikin rig dari awal")
+→ **Revisi dengan AI**. Dari terminal: `npm run revise -- <id> "arahan" [--no-research]`. Claude menulis ulang
+seluruh naskah mengikuti arahan (babak, header, arahan animasi, kata kunci, caption, dan sumber ikut disesuaikan)
+dengan aturan format dan cek fakta yang sama seperti naskah baru; bagian yang tidak disebut arahan dipertahankan.
+Perubahan yang belum disimpan ikut disimpan dulu sebelum revisi dimulai.
+
+Naskah sebelum tiap revisi masuk **Riwayat naskah** (10 terakhir, di kartu yang sama) dan bisa dikembalikan; naskah
+yang sedang dipakai ikut masuk riwayat, jadi mengembalikan pun bisa dibatalkan. Take narasi yang direkam sebelum
+revisi jadi basi dan perlu direkam ulang di tahap **Suara**, tempat suara bisa di-tuning lewat gaya bicara,
+cuplikan, tempo/nada, dan perbandingan take (lihat [Tahap Suara](#tahap-suara-take-gaya-bicara-dan-slogan-tetap)).
+
+### Tuning video (arahan visual)
+
+Animasi 3D yang sudah jadi kurang pas? Di halaman detail video, kartu **Tuning video** → tulis **Arahan visual**
+(bebas, maks. 2000 karakter, mis. "babak 2 kapalnya lebih besar dan ombaknya lebih dramatis; karakter lebih
+ekspresif waktu kehabisan bensin") → **Render ulang dengan arahan**. Dari terminal:
+`npm run rerender -- <id> --direction "arahan"`. Claude merevisi `visual/Visual.tsx` yang sudah ada (yang tidak
+disebut arahan dibiarkan), lalu hasilnya divalidasi (typecheck + render uji) dan video dirender ulang. Kalau
+revisinya gagal, animasi dan video lama tetap dipakai. Video yang belum punya animasi 3D dibuat dari awal dengan
+arahan itu. Tuning selalu memakai engine agent (animasi 3D), bukan template.
+
+Arahan yang berhasil diterapkan disimpan di `output/<id>/visual/directions.json` dan tampil di kartu itu. Setiap kali
+Claude mengerjakan animasi video itu lagi (tuning berikutnya, atau animasinya dibuat ulang), semua arahan lama ikut
+di brief sebagai arahan yang tetap berlaku, jadi tuning baru tidak diam-diam membatalkan tuning sebelumnya.
 
 ## 5. Suara narator
 
@@ -232,6 +302,14 @@ Tiap naskah punya tahap **Suara** sendiri (dashboard → Naskah → **2 Suara**,
   sekali jalan.
 - **Coba gaya bicara** (Gemini): pembuka + babak pertama dibacakan dengan sampai 6 gaya sekaligus supaya bisa
   dibandingkan berdampingan — jauh lebih hemat daripada merekam narasi penuh. **Pakai gaya ini** mengisi arahannya.
+- **Intonasi ikut konteks** (Gemini dan ElevenLabs `eleven_v4`/`eleven_v3`, toggle di pengaturan suara;
+  `--contextual` di terminal): sebelum take direkam, Claude menjadi sutradara suara dan mengarahkan intonasi tiap
+  babak sesuai isinya (turun dan kesal di masalah, semangat di *"Jadi kamu …"*, bangga waktu menyebut istilah, kagum
+  di angka) mengikuti `voice.target.intonation`. Gemini: tiap babak dibacakan dengan alur intonasinya sendiri dalam
+  satu request (boleh dengan tag vokal seperti `<chuckle>`), dan jeda antar-babak yang terlalu panjang dipendekkan
+  jadi maks. 0,35 detik. ElevenLabs: audio tag seperti `[mock-annoyed]` atau `[proud]` disisipkan tepat sebelum kata
+  yang diwarnainya; tag tidak diucapkan dan timing kata diselaraskan Whisper. Tambah ±30–60 detik per take; teks dan
+  caption tidak berubah. Cuplikan gaya tidak memakainya.
 - **Slogan penutup**: ajakan follow (`account.cta`, mis. *"Begitulah cara dunia bekerja! Mau tau yang lainnya?
   Follow cara dunia bekerja!"*) direkam beberapa kali (Gemini: tiap kandidat dengan gaya berbeda), lalu satu
   **dikunci** untuk suara itu. Setiap narasi baru dengan suara itu memakai rekaman yang sama persis, dipasang 0,4
@@ -246,6 +324,8 @@ Tiap naskah punya tahap **Suara** sendiri (dashboard → Naskah → **2 Suara**,
 ```powershell
 npm run take -- <naskah>                                          # rekam take dengan suara default
 npm run take -- <naskah> --style "warm and enthusiastic, smiling" # gaya lain (Gemini)
+npm run take -- <naskah> --contextual                             # intonasi ikut konteks (Gemini)
+npm run take -- <naskah> --contextual --model gemini-3.8-flash-lite-tts   # model Lite: kuota harian terpisah
 npm run take -- <naskah> --provider edge --voice id-ID-ArdiNeural --rate +10%
 npm run take -- <naskah> --preview                                # cuplikan 4 gaya (gaya sekarang + contoh)
 npm run take -- <naskah> --list                                   # daftar take (dipakai / basi / slogan tetap)
@@ -326,9 +406,9 @@ npm run schedule:install          # daftarkan jadwal dari reels.config.json → 
 npm run schedule:remove
 ```
 
-- Sumber ide: baris teratas `content/ideas.txt` (antrian manual). Kalau kosong, Claude brainstorming
-  `autopilot.brainstormCount` ide "bikin X dari nol", menghindari judul yang pernah dibuat, lalu dipilih yang paling
-  akrab + paling banyak kejutannya.
+- Sumber ide: baris teratas `content/ideas.txt` (antrian manual; baris boleh berisi link Reel Instagram, dengan atau
+  tanpa arahan, yang jadi video referensi). Kalau kosong, Claude brainstorming `autopilot.brainstormCount` ide "bikin
+  X dari nol", menghindari judul yang pernah dibuat, lalu dipilih yang paling akrab + paling banyak kejutannya.
 - Engine mengikuti `video.engine` (default `agent`). Kalau animasi 3D gagal setelah 2 putaran perbaikan (atau kuota
   Claude habis), video tetap dibuat dengan tampilan template (`video.fallbackToTemplate`) supaya naskah & narasinya
   tidak hilang, lalu animasinya bisa dibuat belakangan dengan `npm run rerender -- <id> --engine agent`.
@@ -430,11 +510,12 @@ di dashboard mengisi link post setelah videonya tayang. Kalau koneksi kedaluwars
 | `llm.research` | `true` | Claude web search untuk verifikasi fakta + sumber |
 | `llm.agentTimeoutMinutes` | `60` | Total waktu Claude membuat animasi custom, termasuk putaran perbaikan (Visual.tsx terakhir yang valid tetap dipakai) |
 | `llm.agentEffort` | `high` | Effort Claude Code khusus animasi custom (`xhigh`/`max` lebih detail tapi jauh lebih lama) |
+| `inspiration.model` | `gemini-3.5-flash` | Model Gemini yang menonton video referensi Instagram (sibuk/tidak ada → `gemini-flash-latest`, tanpa key → Whisper lokal) |
 | `voice.provider` | `auto` | `auto`, `edge`, `gemini`, `elevenlabs` — lihat bagian 5 |
 | `voice.edge.name` / `rate` | `en-AU-WilliamMultilingualNeural` / `+12%` | Voice & tempo Edge |
-| `voice.gemini.voice` / `style` / `emphasis` | `Achird` / `casual, friendly, lively` / `true` | Voice Gemini, arahan gaya bicara (frasa pendek berbahasa Inggris), tekanan pada kata kunci |
-| `voice.elevenlabs.voiceId` / `model` | `null` (wajib dipilih) / `eleven_multilingual_v2` | Voice ElevenLabs dari Voice Library (+ `stability`, `similarity`, `style`, `speed`) |
-| `voice.target.references` / `delivery` / `timbre` | 2 potongan How Come / intonasinya / warna suara yang beda | Patokan untuk `npm run voice -- mirip` |
+| `voice.gemini.voice` / `style` / `emphasis` / `contextual` | `Achird` / `casual, friendly, lively` / `true` / `false` | Voice Gemini, arahan gaya bicara (frasa pendek berbahasa Inggris), tekanan pada kata kunci, intonasi ikut konteks |
+| `voice.elevenlabs.voiceId` / `model` / `contextual` | `null` (wajib dipilih) / `eleven_multilingual_v2` / `false` | Voice ElevenLabs dari Voice Library atau Voice Design (+ `stability`, `similarity`, `style`, `speed`). `eleven_v4`: `style` diabaikan, `speed` diterapkan sesudah rekaman (tempo tanpa mengubah nada); `contextual` butuh `eleven_v4`/`eleven_v3` |
+| `voice.target.references` / `delivery` / `timbre` / `intonation` | 2 potongan How Come / intonasinya / warna suara yang beda / pola intonasi per jenis kalimat | Patokan untuk `npm run voice -- mirip` dan sutradara intonasi |
 | `video.engine` | `agent` | `agent` = animasi 3D custom, `template` = tampilan sederhana tanpa 3D |
 | `video.fallbackToTemplate` | `true` | Kalau animasi 3D gagal, tetap buat video dengan template (ditahan untuk review, tidak diposting otomatis) |
 | `video.targetSeconds` | `100` | Target panjang narasi (±2,4 kata/detik). 60 = versi pendek, 130 = sepanjang video referensi |
@@ -458,8 +539,8 @@ di dashboard mengisi link post setelah videonya tayang. Kalau koneksi kedaluwars
 ```
 src/
   cli/          menu interaktif + perintah npm (+ `stills` untuk review frame, `voice` untuk audisi suara)
-  ui/           dashboard web: server HTTP lokal (API JSON, Server-Sent Events, OAuth callback) + web/ (HTML/CSS/JS tanpa build)
-  pipeline/     llm (Claude Code/omp), prompts, script, cta, drafts (naskah tersimpan), takes (take narasi tahap Suara), voice/ (narasi, slogan tetap, katalog suara), timeline, loudness, agent-visual, render, produce, publish (semua platform), accounts, autopilot
+  ui/           dashboard web: server HTTP lokal (API JSON, Server-Sent Events, OAuth callback, riwayat proses di data/jobs) + web/ (HTML/CSS/JS tanpa build)
+  pipeline/     llm (Claude Code/omp), prompts, script, cta, drafts (naskah tersimpan), inspiration (video referensi Instagram), takes (take narasi tahap Suara), voice/ (narasi, slogan tetap, katalog suara), timeline, loudness, agent-visual, render, produce, publish (semua platform), accounts, autopilot
   instagram/    Graph API: setup token, resumable upload, polling, publish, cek kuota
   youtube/      YouTube Data API: OAuth (PKCE), upload resumable yang bisa dilanjutkan, metadata Shorts
   tiktok/       TikTok Content Posting API: OAuth Desktop (PKCE), upload chunk ke inbox, cek status draft
@@ -533,6 +614,9 @@ yang mengubah data wajib membawa header khusus dashboard dan ditolak kalau datan
 | Narasi gagal total | Edge TTS (layanan tidak resmi) sedang bermasalah; video tetap jadi tanpa suara dan ditandai perlu review |
 | Take ditandai **basi** / "Take … sudah tidak cocok dengan naskah" | Narasi atau ajakan follow diubah sesudah take direkam. Rekam take baru di tahap Suara (take lama tetap bisa didengar untuk perbandingan) |
 | Penutup tiap video terdengar beda | Kunci slogan untuk suara itu (tahap Suara → Slogan penutup, atau `npm run slogan`); take yang sudah direkam tetap memakai penutup lamanya |
+| "Instagram tidak mengizinkan video ini diunduh tanpa login" | Ekspor cookies instagram.com dari browser yang sudah login (format Netscape) lalu isi `INSTAGRAM_COOKIES_FILE` di `.env`. Video dari akun privat tetap tidak bisa dipakai |
+| "Video tidak bisa dibuka" (video referensi) | Link salah, videonya sudah dihapus, atau akunnya privat. Salin ulang link dari tombol **Bagikan → Salin link** |
+| Video referensi hanya ditranskripsi Whisper (tanpa terjemahan/isi gambar) | `GEMINI_API_KEY` belum diisi, atau Gemini sedang sibuk (pesannya muncul di log). Naskahnya tetap ditulis; Claude yang menerjemahkan |
 | Slogan terkunci tidak dipakai | Teks `account.cta`/`handleSpoken` berubah, atau take memakai suara lain (slogan dikunci per suara). Rekam dan kunci slogan baru |
 | Video lama tidak bisa `rerender`/`preview` | Video yang dibuat sebelum format "bikin dari nol" memakai kontrak lama; `video.mp4`-nya tetap bisa diupload, untuk versi baru buat ulang dengan `npm run make` |
 | `Token ... kedaluwarsa` (code 190) | Hubungkan ulang Instagram (dashboard → Akun, atau `npm run ig:setup`) |

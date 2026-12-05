@@ -45,18 +45,20 @@
       "pitch": "+0Hz"
     },
     "elevenlabs": {
-      "voiceId": null,
-      "model": "eleven_multilingual_v2",
+      "voiceId": "X4dZTbLRErJew21nPVND",
+      "model": "eleven_v4",
       "stability": 0.4,
       "similarity": 0.75,
       "style": 0.25,
-      "speed": 1.05
+      "speed": 0.8,
+      "contextual": true
     },
     "gemini": {
       "voice": "voice_o19ba0dwv18b",
       "model": "gemini-3.8-flash-tts",
       "style": "upbeat, playful, punchy",
-      "emphasis": true
+      "emphasis": true,
+      "contextual": false
     },
     "target": {
       "references": [
@@ -64,7 +66,8 @@
         "How Come - listrik ke colokan.mp3"
       ],
       "delivery": "He talks like he is sharing a mind-blowing fact with a close friend: brisk and punchy, pitch jumping up on the key word of every phrase, quick pauses at commas, a half-second beat between sentences, and a playful smile in his voice.",
-      "timbre": "A young Indonesian man in his early twenties with a natural Jakarta accent and a warm, slightly low voice with a light friendly rasp."
+      "timbre": "A young Indonesian man in his early twenties with a natural Jakarta accent and a warm, slightly low voice with a light friendly rasp.",
+      "intonation": "- Overall: brisk conversational pace (about 2.6 words per second) and a pitch range of about 12 semitones: lively but never cartoonish; a quick pause at commas, about half a second between sentences.\n- Opening hook ('Kalau kamu ..., kamu udah punya ...'): upbeat and quick, a lift on the key object, then a confident drop on the final thing as if it were obvious.\n- Problem or complaint ('Tapi ...', 'Masalahnya ...'): slightly faster, then the pitch drops hard and slows on the failure word (bocor, habis, mogok).\n- Funny consequence: playful and smiling, a light chuckle, the punch word stretched a little.\n- The fix ('Jadi kamu ...'): a tiny beat after 'Jadi', practical and upbeat, rising toward the action.\n- Naming the real term ('Ini namanya ...'): slow down a touch, clear and proud, the term lands with stress and a falling finish.\n- Numbers, scale, history: steady and clear, a small lift on every number, amazed on the comparison.\n- Questions: curious, rising at the end.\n- Closing ('Selamat, kamu udah bikin ...'): warm and triumphant, lift on 'Selamat', relaxed falling end with a smile."
     }
   },
   "video": {

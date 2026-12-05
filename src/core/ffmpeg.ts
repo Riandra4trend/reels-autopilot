@@ -1,3 +1,4 @@
+import path from "node:path";
 import { RenderInternals } from "@remotion/renderer";
 
 /**
@@ -17,4 +18,9 @@ export async function ffmpeg(args: string[]): Promise<string> {
     cancelSignal: undefined,
   });
   return result.stderr;
+}
+
+/** Folder ffmpeg/ffprobe bawaan Remotion, untuk program lain yang butuh ffmpeg (mis. yt-dlp menggabung video). */
+export function ffmpegDir(): string {
+  return path.dirname(RenderInternals.getExecutablePath({ type: "ffmpeg", indent: false, logLevel: "error", binariesDirectory: null }));
 }

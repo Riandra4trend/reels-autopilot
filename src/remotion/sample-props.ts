@@ -9,7 +9,7 @@ const story: Scene[] = [
     voiceover: "Kalau kamu injak rumput yang sama tiap hari, kamu udah punya jalan. Namanya jalan setapak.",
     visual: "Padang rumput; karakter 'kamu' bolak-balik di jalur yang sama sampai rumputnya gundul jadi garis tanah. Saat 'jalan setapak' kamera naik memperlihatkan jalurnya.",
     kicker: "Bikin jalan raya dari nol",
-    title: "Versi 1:",
+    title: "Jalan setapak",
     term: "jalan setapak",
     keywords: ["rumput", "jalan setapak"],
     sfx: [

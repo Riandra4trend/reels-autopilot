@@ -131,10 +131,29 @@ export async function render(root, ctx) {
   /** Rekam narasi & cuplikan gaya bicara dibuka dari tahap Suara naskahnya. */
   const voiceStage = () => job.kind === "take" || job.kind === "preview";
 
+  /** Tempat melanjutkan job yang terputus: tahap naskah yang terputus, halaman videonya, atau tulis naskah lagi. */
+  const resumeAction = () => {
+    const draft = job.draftId && `#/naskah/${encodeURIComponent(job.draftId)}`;
+    const [href, label, iconName] =
+      draft && job.kind === "make"
+        ? [`${draft}/video`, "Lanjutkan ke tahap Video", "video"]
+        : draft && voiceStage()
+          ? [`${draft}/suara`, "Lanjutkan di tahap Suara", "mic"]
+          : draft
+            ? [draft, "Buka naskah", "file"]
+            : job.videoId
+              ? [`#/video/${encodeURIComponent(job.videoId)}`, "Buka halaman video", "video"]
+              : job.kind === "script"
+                ? ["#/buat", "Tulis naskah lagi", "plus"]
+                : [null, null, null];
+    return href && h("div", { class: "row wrap" }, h("a", { class: "btn btn-primary", href }, icon(iconName), label));
+  };
+
   const renderResult = () => {
     const parts = [];
     if (job.state === "failed") parts.push(callout("err", "Proses gagal", h("p", { class: "pre", text: job.error ?? "Tanpa keterangan." })));
     if (job.state === "canceled") parts.push(callout("info", "Proses dibatalkan", null));
+    if (job.state === "interrupted") parts.push(callout("warn", "Proses terputus", h("p", { text: job.error ?? "" }), resumeAction()));
     const result = job.result && typeof job.result === "object" ? job.result : null;
     if (result && job.state === "done") {
       const actions = [];

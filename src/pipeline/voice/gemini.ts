@@ -1,15 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../../core/config";
+import { type GeminiApiError, geminiApiBase, geminiKey, readGeminiBody } from "../../core/gemini";
+import type { SpeechTurn } from "./director";
 import type { Synthesis } from "./provider";
 
-type ApiError = { error?: { code?: number; message?: string; status?: string } };
-
-type InteractionResponse = ApiError & {
+type InteractionResponse = GeminiApiError & {
   steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string }> }>;
 };
 
-type VoicesResponse = ApiError & {
+type VoicesResponse = GeminiApiError & {
   voices?: Array<{
     id: string;
     display_name?: string;
@@ -21,27 +21,13 @@ type VoicesResponse = ApiError & {
   }>;
 };
 
-type CreateVoiceResponse = ApiError & {
+type CreateVoiceResponse = GeminiApiError & {
   id?: string;
   display_name?: string;
   sample_audio?: { mime_type?: string; data?: string };
 };
 
-const apiBase = () => (process.env.GEMINI_API_BASE ?? "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-
-function requireKey(): string {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("GEMINI_API_KEY belum diisi di .env.");
-  return apiKey;
-}
-
-/** Error dari gateway Google (mis. key salah) dibungkus array `[{ error }]`; respons normal berupa objek. */
-async function readBody<T extends ApiError>(response: Response): Promise<T> {
-  const raw: unknown = await response.json().catch(() => ({}));
-  return (Array.isArray(raw) ? (raw[0] ?? {}) : raw) as T;
-}
-
-function describeError(status: number, body: ApiError): string {
+function describeError(status: number, body: GeminiApiError): string {
   const message = body.error?.message ?? `HTTP ${status}`;
   const hint =
     status === 400 && /api key/i.test(message)
@@ -58,26 +44,28 @@ function describeError(status: number, body: ApiError): string {
 
 /**
  * Gemini TTS (Interactions API): seluruh narasi dalam satu request, gaya bicara diarahkan lewat `speech_metadata.style`.
- * Output WAV 24 kHz mono. Gemini tidak memberi timing kata, jadi `spans` null (diselaraskan dengan Whisper).
+ * Dengan `turns`, tiap giliran bicara dikirim sebagai bagian teks sendiri dengan arahannya masing-masing (intonasi
+ * ikut konteks); hasilnya tetap satu file audio. Output WAV 24 kHz mono. Gemini tidak memberi timing kata, jadi
+ * `spans` null (diselaraskan dengan Whisper).
  */
-export async function synthesizeGemini(text: string, dir: string, config: AppConfig): Promise<Synthesis> {
+export async function synthesizeGemini(text: string, dir: string, config: AppConfig, turns?: SpeechTurn[]): Promise<Synthesis> {
   const { voice, model, style } = config.voice.gemini;
-  const response = await fetch(`${apiBase()}/v1beta/interactions`, {
+  const content = (turns?.length ? turns : [{ text, style }]).map((turn) => ({
+    type: "text",
+    text: turn.text,
+    annotations: turn.style ? [{ type: "speech_metadata", style: turn.style }] : [],
+  }));
+  const response = await fetch(`${geminiApiBase()}/v1beta/interactions`, {
     method: "POST",
-    headers: { "x-goog-api-key": requireKey(), "Content-Type": "application/json" },
+    headers: { "x-goog-api-key": geminiKey(), "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      input: [
-        {
-          type: "user_input",
-          content: [{ type: "text", text, annotations: style ? [{ type: "speech_metadata", style }] : [] }],
-        },
-      ],
+      input: [{ type: "user_input", content }],
       response_format: { type: "audio" },
       generation_config: { speech_config: [{ voice }] },
     }),
   });
-  const body = await readBody<InteractionResponse>(response);
+  const body = await readGeminiBody<InteractionResponse>(response);
   if (!response.ok || body.error) throw new Error(describeError(response.status, body));
   const audio = (body.steps ?? [])
     .filter((step) => step.type === "model_output")
@@ -94,12 +82,12 @@ export type GeminiVoice = { id: string; name: string; language: string; descript
 
 /** Voice dari Extended Voice Library Gemini untuk satu bahasa (mis. "id-ID"): suara regional asli bahasa itu. */
 export async function listGeminiVoices(languageCode: string): Promise<GeminiVoice[]> {
-  const url = new URL(`${apiBase()}/v1beta/voices`);
+  const url = new URL(`${geminiApiBase()}/v1beta/voices`);
   url.searchParams.set("language_code", languageCode);
   url.searchParams.set("page_size", "100");
   // Daftar ini dibuka dashboard (tahap Suara): jangan sampai halaman menunggu selamanya kalau jaringan macet.
-  const response = await fetch(url, { headers: { "x-goog-api-key": requireKey() }, signal: AbortSignal.timeout(15_000) });
-  const body = await readBody<VoicesResponse>(response);
+  const response = await fetch(url, { headers: { "x-goog-api-key": geminiKey() }, signal: AbortSignal.timeout(15_000) });
+  const body = await readGeminiBody<VoicesResponse>(response);
   if (!response.ok || body.error) throw new Error(describeError(response.status, body));
   return (body.voices ?? []).map((voice) => ({
     id: voice.id,
@@ -129,9 +117,9 @@ export type VoiceDesignRequest = {
  * `voice_...` dan langsung bisa dipakai di `voice.gemini.voice`. Bukan kloning: tidak memakai rekaman orang lain.
  */
 export async function designGeminiVoice(request: VoiceDesignRequest): Promise<DesignedVoice> {
-  const response = await fetch(`${apiBase()}/v1beta/voices`, {
+  const response = await fetch(`${geminiApiBase()}/v1beta/voices`, {
     method: "POST",
-    headers: { "x-goog-api-key": requireKey(), "Content-Type": "application/json" },
+    headers: { "x-goog-api-key": geminiKey(), "Content-Type": "application/json" },
     body: JSON.stringify({
       store: true,
       voice: {
@@ -144,7 +132,7 @@ export async function designGeminiVoice(request: VoiceDesignRequest): Promise<De
       },
     }),
   });
-  const body = await readBody<CreateVoiceResponse>(response);
+  const body = await readGeminiBody<CreateVoiceResponse>(response);
   if (!response.ok || body.error || !body.id) throw new Error(describeError(response.status, body));
   return {
     id: body.id,

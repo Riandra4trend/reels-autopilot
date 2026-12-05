@@ -7,9 +7,11 @@ import path from "node:path";
 import type { LogEntry, LogLevel } from "../core/log";
 import { paths } from "../core/paths";
 import { HttpError } from "./http";
+import { appendJobLog, INTERRUPTED_ERROR, loadJobs, removeJob, saveJob } from "./job-store";
 
 export type JobKind =
   | "script"
+  | "revise"
   | "take"
   | "preview"
   | "slogan"
@@ -29,7 +31,8 @@ export type Job = {
   videoId: string | null;
   /** Naskah (data/drafts/<id>.json) yang sedang diproses job ini (rekam narasi, dijadikan video). */
   draftId: string | null;
-  state: "running" | "done" | "failed" | "canceled";
+  /** "interrupted" = dashboard berhenti saat job ini masih berjalan (dipulihkan dari data/jobs/). */
+  state: "running" | "done" | "failed" | "canceled" | "interrupted";
   startedAt: string;
   endedAt: string | null;
   error: string | null;
@@ -47,13 +50,13 @@ export type JobSummary = Omit<Job, "logs"> & { lastLog: LogEntry | null };
 export const uiEvents = new EventEmitter().setMaxListeners(200);
 
 /** Proses berat (Claude, TTS, render) dijalankan satu per satu supaya PC dan kuota Claude tidak kewalahan. */
-const HEAVY: Partial<Record<JobKind, true>> = { script: true, make: true, autopilot: true, rerender: true, revoice: true, voice: true };
+const HEAVY: Partial<Record<JobKind, true>> = { script: true, revise: true, make: true, autopilot: true, rerender: true, revoice: true, voice: true };
 /** Job yang hanya boleh berjalan satu sekaligus (menulis file bersama, mis. kandidat slogan). */
 const SINGLETON: Partial<Record<JobKind, true>> = { slogan: true };
 /** Job yang mengubah riwayat video: daftar video di dashboard dimuat ulang setelah selesai. */
 const TOUCHES_VIDEOS: Partial<Record<JobKind, true>> = { make: true, autopilot: true, publish: true, rerender: true, revoice: true };
 /** Job yang mengubah naskah atau rekamannya (tulis naskah, take, cuplikan, jadi video): naskah dimuat ulang. */
-const TOUCHES_DRAFTS: Partial<Record<JobKind, true>> = { script: true, take: true, preview: true, make: true };
+const TOUCHES_DRAFTS: Partial<Record<JobKind, true>> = { script: true, revise: true, take: true, preview: true, make: true };
 /** Job yang mengubah slogan tetap. */
 const TOUCHES_VOICES: Partial<Record<JobKind, true>> = { slogan: true };
 const KEEP_JOBS = 50;
@@ -67,6 +70,22 @@ type Entry = { job: Job; child: ChildProcess | null; canceled: boolean };
 
 const jobs = new Map<string, Entry>();
 
+/** Riwayat disimpan ke disk; gagal menulis tidak boleh menghentikan proses yang sedang berjalan. */
+function persist(write: () => void): void {
+  try {
+    write();
+  } catch {
+    // Disk penuh / file terkunci: log tetap ada di memori selama dashboard berjalan.
+  }
+}
+
+/** Muat riwayat proses dari sesi dashboard sebelumnya (data/jobs/). Dipanggil sekali saat dashboard mulai. */
+export function restoreJobs(): void {
+  for (const job of loadJobs(KEEP_JOBS, MAX_LOG_LINES)) {
+    if (!jobs.has(job.id)) jobs.set(job.id, { job, child: null, canceled: false });
+  }
+}
+
 export function summarize(job: Job): JobSummary {
   const { logs, ...rest } = job;
   return { ...rest, lastLog: logs.at(-1) ?? null };
@@ -78,7 +97,7 @@ export function listJobs(): JobSummary[] {
 
 export function getJob(id: string): Job {
   const entry = jobs.get(id);
-  if (!entry) throw new HttpError(404, "Proses tidak ditemukan (riwayat proses hilang kalau dashboard dimulai ulang).");
+  if (!entry) throw new HttpError(404, "Proses tidak ditemukan (riwayat hanya menyimpan 50 proses terakhir).");
   return entry.job;
 }
 
@@ -110,6 +129,7 @@ function addLog(job: Job, entry: LogEntry): void {
   job.logs.push(entry);
   if (job.logs.length > MAX_LOG_LINES) job.logs.splice(0, job.logs.length - MAX_LOG_LINES);
   uiEvents.emit("log", { jobId: job.id, entry });
+  persist(() => appendJobLog(job.id, entry));
 }
 
 function parseLine(raw: string, fromStderr: boolean): LogEntry | null {
@@ -156,6 +176,7 @@ function finish(entry: Entry, code: number | null, failure: string | null, resul
     job.error = failure ?? lastError ?? `Proses berhenti dengan kode ${code ?? "?"}.`;
   }
   entry.child = null;
+  persist(() => saveJob(job));
   uiEvents.emit("job", summarize(job));
   if (TOUCHES_VIDEOS[job.kind]) uiEvents.emit("videos", {});
   if (TOUCHES_DRAFTS[job.kind]) uiEvents.emit("drafts", {});
@@ -164,7 +185,10 @@ function finish(entry: Entry, code: number | null, failure: string | null, resul
 
 function prune(): void {
   const finished = [...jobs.values()].filter((entry) => entry.job.state !== "running");
-  for (const entry of finished.slice(0, Math.max(0, jobs.size - KEEP_JOBS))) jobs.delete(entry.job.id);
+  for (const entry of finished.slice(0, Math.max(0, jobs.size - KEEP_JOBS))) {
+    jobs.delete(entry.job.id);
+    persist(() => removeJob(entry.job.id));
+  }
 }
 
 type JobSpec = { kind: JobKind; title: string; videoId?: string | null; draftId?: string | null };
@@ -196,6 +220,7 @@ function startProcess(spec: JobSpec, command: string, args: string[], env: NodeJ
   });
   const entry: Entry = { job, child, canceled: false };
   jobs.set(job.id, entry);
+  persist(() => saveJob(job));
   prune();
   for (const [stream, fromStderr] of [
     [child.stdout, false],
@@ -265,7 +290,14 @@ export function cancelJob(id: string): JobSummary {
   return summarize(entry.job);
 }
 
-/** Hentikan semua proses anak saat dashboard ditutup. */
+/** Dashboard ditutup: hentikan semua proses anak dan catat job yang terputus sebelum proses dashboard keluar. */
 export function cancelAllJobs(): void {
-  for (const entry of jobs.values()) if (entry.job.state === "running") kill(entry);
+  for (const entry of jobs.values()) {
+    if (entry.job.state !== "running") continue;
+    kill(entry);
+    entry.job.state = "interrupted";
+    entry.job.endedAt = new Date().toISOString();
+    entry.job.error = INTERRUPTED_ERROR;
+    persist(() => saveJob(entry.job));
+  }
 }

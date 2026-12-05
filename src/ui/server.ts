@@ -9,7 +9,7 @@ import { resolveBrandLogo } from "../pipeline/brands";
 import { finishTikTokAuth, startTikTokAuth } from "../tiktok";
 import { finishYouTubeAuth, startYouTubeAuth } from "../youtube";
 import { HttpError, resolveInside, sendFile, sendJson } from "./http";
-import { cancelAllJobs, uiEvents } from "./jobs";
+import { cancelAllJobs, restoreJobs, uiEvents } from "./jobs";
 import { previewAudioPath, sloganAudioPath, takeAudioPath } from "./narration-api";
 import { handleApi, redirectUri, requireBrand, requireVideo } from "./routes";
 
@@ -247,12 +247,16 @@ export async function startUiServer({ port, open }: { port: number; open: boolea
   const server6 = http.createServer((req, res) => void handler(req, res));
   await listen(server6, port, "::1").catch(() => server6.close());
   watchHistory();
+  // Baru setelah port didapat: dashboard kedua yang gagal listen tidak boleh menandai job dashboard pertama terputus.
+  restoreJobs();
   const stop = () => {
     cancelAllJobs();
     process.exit(0);
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  // Windows: jendela terminal ditutup (tombol X).
+  process.once("SIGHUP", stop);
   log.ok(`Dashboard berjalan di ${address} (Ctrl+C untuk berhenti)`);
   if (open) openInBrowser(address);
 }

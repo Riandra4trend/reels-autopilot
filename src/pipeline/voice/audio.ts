@@ -48,6 +48,21 @@ const SPEECH_BELOW_PEAK_DB = 40;
 /** Lebih pelan dari ini selalu dianggap hening (−70 dBFS). */
 const SILENCE_FLOOR = 10 ** (-70 / 20);
 
+/** Per frame BOUNDS_FRAME_MS: true kalau berisi suara (lebih keras dari puncak dikurangi SPEECH_BELOW_PEAK_DB). */
+function voicedFrames(samples: Float32Array, sampleRate: number): boolean[] {
+  const frame = Math.max(1, Math.round((BOUNDS_FRAME_MS / 1000) * sampleRate));
+  const levels: number[] = [];
+  for (let start = 0; start < samples.length; start += frame) {
+    const end = Math.min(samples.length, start + frame);
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += samples[i] * samples[i];
+    levels.push(Math.sqrt(sum / (end - start)));
+  }
+  const peak = levels.reduce((max, level) => Math.max(max, level), 0);
+  const threshold = Math.max(SILENCE_FLOOR, peak * 10 ** (-SPEECH_BELOW_PEAK_DB / 20));
+  return levels.map((level) => level > threshold);
+}
+
 /**
  * Rentang yang berisi ucapan (ms): hening di awal dan akhir dibuang, ditambah margin supaya awal konsonan dan ekor
  * suara tidak terpotong. null = seluruh audio hening.
@@ -57,19 +72,10 @@ export function speechBoundsFromSamples(
   sampleRate: number,
   { leadMs = 30, tailMs = 120 }: { leadMs?: number; tailMs?: number } = {},
 ): SpeechBounds | null {
-  const frame = Math.max(1, Math.round((BOUNDS_FRAME_MS / 1000) * sampleRate));
-  const levels: number[] = [];
-  for (let start = 0; start < samples.length; start += frame) {
-    const end = Math.min(samples.length, start + frame);
-    let sum = 0;
-    for (let i = start; i < end; i++) sum += samples[i] * samples[i];
-    levels.push(Math.sqrt(sum / (end - start)));
-  }
-  const peak = Math.max(0, ...levels);
-  const threshold = Math.max(SILENCE_FLOOR, peak * 10 ** (-SPEECH_BELOW_PEAK_DB / 20));
-  const first = levels.findIndex((level) => level > threshold);
+  const voiced = voicedFrames(samples, sampleRate);
+  const first = voiced.indexOf(true);
   if (first < 0) return null;
-  const last = levels.findLastIndex((level) => level > threshold);
+  const last = voiced.lastIndexOf(true);
   const durationMs = (samples.length / sampleRate) * 1000;
   return {
     startMs: Math.max(0, Math.round(first * BOUNDS_FRAME_MS - leadMs)),
@@ -81,6 +87,46 @@ export async function speechBounds(file: string, margins?: { leadMs?: number; ta
   const bounds = speechBoundsFromSamples(await decodeMono16k(file), ANALYSIS_RATE, margins);
   if (!bounds) throw new Error(`Audio tidak berisi suara: ${path.basename(file)}`);
   return bounds;
+}
+
+export type TimeRange = { startMs: number; endMs: number };
+
+/**
+ * Rentang audio yang disimpan supaya tiap jeda hening paling lama `maxPauseMs`: hening yang lebih panjang dipotong di
+ * tengahnya (separuh jeda disisakan di tiap sisi), ucapan tidak pernah dipotong.
+ */
+export function pauseKeepRanges(samples: Float32Array, sampleRate: number, maxPauseMs: number): TimeRange[] {
+  const voiced = voicedFrames(samples, sampleRate);
+  const totalMs = Math.round((samples.length / sampleRate) * 1000);
+  const ranges: TimeRange[] = [];
+  let keepFrom = 0;
+  let silentFrom: number | null = null;
+  for (let index = 0; index <= voiced.length; index++) {
+    const silent = index < voiced.length && !voiced[index];
+    if (silent && silentFrom === null) silentFrom = index;
+    if (silent || silentFrom === null) continue;
+    const startMs = silentFrom * BOUNDS_FRAME_MS;
+    const endMs = Math.min(totalMs, index * BOUNDS_FRAME_MS);
+    // Hening di awal/akhir file dibiarkan: speechBounds yang memangkasnya.
+    if (endMs - startMs > maxPauseMs && silentFrom > 0 && index < voiced.length) {
+      ranges.push({ startMs: keepFrom, endMs: startMs + maxPauseMs / 2 });
+      keepFrom = endMs - maxPauseMs / 2;
+    }
+    silentFrom = null;
+  }
+  ranges.push({ startMs: keepFrom, endMs: totalMs });
+  return ranges;
+}
+
+/** Salin `file` ke `outFile` (WAV 48 kHz mono) dengan jeda hening paling lama `maxPauseMs`. Mengembalikan jumlah jeda yang dipendekkan. */
+export async function capPauses(file: string, outFile: string, maxPauseMs: number): Promise<number> {
+  const ranges = pauseKeepRanges(await decodeMono16k(file), ANALYSIS_RATE, maxPauseMs);
+  const chains = ranges.map(
+    (range, index) => `[0:a]atrim=start=${seconds(range.startMs)}:end=${seconds(range.endMs)},asetpts=N/SR/TB,aresample=48000[k${index}]`,
+  );
+  const graph = `${chains.join(";")};${ranges.map((_, index) => `[k${index}]`).join("")}concat=n=${ranges.length}:v=0:a=1[out]`;
+  await ffmpeg(["-y", "-i", file, "-filter_complex", graph, "-map", "[out]", "-c:a", "pcm_s16le", outFile]);
+  return ranges.length - 1;
 }
 
 export type NarrationPart = {

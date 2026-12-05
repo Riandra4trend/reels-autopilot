@@ -4,6 +4,19 @@ import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "../core/files";
 import { paths } from "../core/paths";
 import { VideoScriptSchema } from "../shared/script-schema";
+import { InspirationSchema } from "./inspiration";
+
+/** Riwayat naskah sebelum diganti (revisi AI atau mengembalikan naskah lama); terbaru dulu. */
+export const MAX_REVISIONS = 10;
+
+const RevisionSchema = z.object({
+  /** Kapan naskah ini diganti. */
+  at: z.string(),
+  /** Arahan revisi AI yang menggantikan naskah ini; null = diganti karena naskah dari riwayat dikembalikan. */
+  direction: z.string().nullable(),
+  script: VideoScriptSchema,
+});
+export type ScriptRevisionEntry = z.infer<typeof RevisionSchema>;
 
 /**
  * Naskah (tahap 1): hasil tulisan Claude yang disimpan dulu supaya bisa diedit sebelum dijadikan video.
@@ -15,8 +28,10 @@ export const ScriptDraftSchema = z.object({
   idea: z.string(),
   /** Slug brand (brands/<slug>.json). */
   brand: z.string().nullable(),
-  /** Video referensi format, hanya informasi. */
+  /** Video lama yang gaya/formatnya ditiru (`--ref`), hanya informasi. */
   refId: z.string().nullable(),
+  /** Video referensi (Reel Instagram) yang isinya dijadikan bahan naskah, beserta transkrip & terjemahannya. */
+  inspiration: InspirationSchema.nullable().default(null),
   research: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -24,6 +39,7 @@ export const ScriptDraftSchema = z.object({
   script: VideoScriptSchema,
   /** Take narasi (tahap Suara) yang dipakai saat video dibuat; null = belum dipilih. */
   chosenTake: z.number().int().positive().nullable().default(null),
+  revisions: z.array(RevisionSchema).default([]),
 });
 export type ScriptDraft = z.infer<typeof ScriptDraftSchema>;
 
@@ -78,4 +94,21 @@ export function deleteDraft(id: string, dir: string = paths.drafts): void {
   if (!file || !fs.existsSync(file)) throw notFound(id);
   fs.rmSync(file);
   fs.rmSync(draftDir(id, dir), { recursive: true, force: true });
+}
+
+/** Naskah baru menggantikan yang sekarang; naskah lama masuk riwayat revisi (terbaru dulu, maks MAX_REVISIONS). */
+export function withRevisedScript(draft: ScriptDraft, script: ScriptDraft["script"], direction: string | null, at: string): ScriptDraft {
+  const previous: ScriptRevisionEntry = { at, direction, script: draft.script };
+  return { ...draft, script, updatedAt: at, revisions: [previous, ...draft.revisions].slice(0, MAX_REVISIONS) };
+}
+
+/** Kembalikan naskah riwayat nomor `index` (0 = terbaru); naskah yang sekarang ikut masuk riwayat, jadi bisa dibatalkan. */
+export function restoreRevision(id: string, index: number, dir: string = paths.drafts): ScriptDraft {
+  const draft = loadDraft(id, dir);
+  const entry = draft.revisions[index];
+  if (!entry) throw new Error(`Riwayat naskah nomor ${index + 1} tidak ada.`);
+  const others = draft.revisions.filter((_, position) => position !== index);
+  const restored = withRevisedScript({ ...draft, revisions: others }, entry.script, null, new Date().toISOString());
+  saveDraft(restored, dir);
+  return restored;
 }

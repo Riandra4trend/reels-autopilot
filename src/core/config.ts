@@ -65,6 +65,16 @@ const ConfigSchema = z.object({
       agentEffort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("high"),
     })
     .prefault({}),
+  /** Video referensi (link Reel Instagram) yang dijadikan bahan naskah. */
+  inspiration: z
+    .object({
+      /**
+       * Model Gemini yang menonton video referensi: transkrip, terjemahan, isi gambar, dan teks di layar. Kalau sibuk
+       * atau tidak ada, dicoba gemini-flash-latest; tanpa GEMINI_API_KEY suaranya ditranskripsi Whisper lokal.
+       */
+      model: z.string().default("gemini-3.5-flash"),
+    })
+    .prefault({}),
   voice: z
     .object({
       enabled: z.boolean().default(true),
@@ -94,11 +104,15 @@ const ConfigSchema = z.object({
            * ElevenLabs tidak tersedia untuk akun baru dan dihapus 31 Desember 2026. Bandingkan: npm run voice.
            */
           voiceId: z.string().min(1).nullable().default(null),
+          /** eleven_v4 / eleven_v3 membaca audio tag [ … ] (intonasi ikut konteks); model lain membacakannya. */
           model: z.string().default("eleven_multilingual_v2"),
           stability: z.number().min(0).max(1).default(0.4),
           similarity: z.number().min(0).max(1).default(0.75),
+          /** Eleven v4 tidak punya style (diabaikan) dan speed; speed diterapkan sesudah rekaman (atempo). */
           style: z.number().min(0).max(1).default(0.25),
           speed: z.number().min(0.7).max(1.2).default(1.05),
+          /** Intonasi ikut konteks (model v3/v4): Claude menyisipkan audio tag [ … ] sesuai isi tiap babak. */
+          contextual: z.boolean().default(false),
         })
         .prefault({}),
       gemini: z
@@ -119,6 +133,11 @@ const ConfigSchema = z.object({
            * yang nadanya naik di kata penting. Caption tetap memakai ejaan asli.
            */
           emphasis: z.boolean().default(true),
+          /**
+           * Intonasi ikut konteks: sebelum direkam, Claude memberi arahan intonasi per kalimat sesuai maknanya
+           * (mengikuti voice.target), lalu tiap bagian dibacakan dengan arahannya sendiri dalam satu take.
+           */
+          contextual: z.boolean().default(false),
         })
         .prefault({}),
       /**
@@ -134,6 +153,11 @@ const ConfigSchema = z.object({
           delivery: z.string().default(""),
           /** Warna suara narator (umur, logat, karakter suara): sengaja berbeda dari suara di patokan. */
           timbre: z.string().default(""),
+          /**
+           * Cara narator patokan mengubah intonasi sesuai isi kalimat (pembuka, mengeluh, solusi, menyebut istilah,
+           * angka, penutup). Dipakai sutradara intonasi saat voice.gemini.contextual aktif.
+           */
+          intonation: z.string().default(""),
         })
         .prefault({}),
     })

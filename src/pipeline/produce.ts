@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type AppConfig, loadConfig } from "../core/config";
 import { readJsonFile, slugify, writeJsonFile } from "../core/files";
 import { log } from "../core/log";
@@ -7,12 +8,13 @@ import { paths, videoDir } from "../core/paths";
 import { buildBeats } from "../shared/beats";
 import { REEL_FPS } from "../shared/constants";
 import { type BrandStyle, type ReelProps, type ThemeId, type VideoScript, VideoScriptSchema } from "../shared/script-schema";
-import { agentEntry, createAgentVisual, visualDir, writeAgentTimeline } from "./agent-visual";
+import { agentEntry, createAgentVisual, DIRECTION_MAX_CHARS, visualDir, writeAgentTimeline } from "./agent-visual";
 import { type BrandProfile, brandDisclosure, loadBrand, resolveBrandLogo, saveBrand } from "./brands";
 import { buildCaption } from "./caption";
 import { applyStandardCta, closingLineOfVideo, ctaLine, followWordIndex } from "./cta";
-import { deleteDraft, loadDraft, type ScriptDraft, saveDraft } from "./drafts";
+import { deleteDraft, loadDraft, type ScriptDraft, saveDraft, withRevisedScript } from "./drafts";
 import { findRecord, loadHistory, recentTitles, upsertRecord, type VideoRecord } from "./history";
+import { fetchInspiration } from "./inspiration-fetch";
 import { measureLoudness } from "./loudness";
 import { renderReel } from "./render";
 import { checkScript, normalizeScript, writeScript } from "./script";
@@ -24,10 +26,13 @@ import { narrationText, speakable } from "./voice/text";
 
 /** Input langkah 1 (ide -> naskah). */
 export type DraftInput = {
+  /** Ide/arahan dari user; boleh kosong kalau ada video referensi (topiknya diambil dari sana). */
   idea: string;
   brand: BrandProfile | null;
   /** id video lama yang formatnya mau ditiru (lihat `npm run list`). */
   refId: string | null;
+  /** Link Reel Instagram yang isinya dijadikan bahan naskah (bahasa apa pun; naskahnya tetap bahasa akun). */
+  inspirationUrl: string | null;
   /** Paksa tema tertentu; null = Claude yang memilih (atau ikut video referensi). */
   theme: ThemeId | null;
   /** null = ikut reels.config.json */
@@ -167,39 +172,49 @@ export function findReferenceScript(id: string): VideoScript | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** Ide -> naskah (Claude). Belum disimpan ke mana pun; id naskah = id video nantinya. */
+/** Label id naskah/video: ide yang diketik; tanpa ide (hanya video referensi) dipakai judul naskah buatan Claude. */
+function idLabel(input: DraftInput, script: VideoScript): string {
+  const topic = input.idea.trim() || script.title;
+  return input.brand ? `${input.brand.name} ${topic}` : topic;
+}
+
+/** Ide (dan video referensi) -> naskah (Claude). Belum disimpan ke mana pun; id naskah = id video nantinya. */
 async function scriptStage(input: DraftInput, config: AppConfig): Promise<ScriptDraft> {
   const createdAt = new Date().toISOString();
-  const id = videoId(new Date(createdAt), input.brand ? `${input.brand.name} ${input.idea}` : input.idea);
-  log.step(`Naskah ${id}`);
-
   const research = input.research ?? config.llm.research;
   const reference = input.refId ? findReferenceScript(findRecord(input.refId).id) : null;
   if (input.refId && !reference) {
     throw new Error(`Video "${input.refId}" tidak bisa jadi referensi: script.json tidak ada atau dibuat dengan format lama.`);
   }
+  const inspiration = input.inspirationUrl ? await fetchInspiration(input.inspirationUrl, config) : null;
 
+  log.step("Menulis naskah...");
   const written = await writeScript({
     config,
     idea: input.idea,
     brand: input.brand,
     reference,
+    inspiration,
     avoidTitles: recentTitles(),
     research,
+    revision: null,
   });
   const script: VideoScript = { ...written.value, theme: input.theme ?? reference?.theme ?? written.value.theme };
-  log.ok(`Naskah: "${script.title}" (${script.scenes.length} scene, confidence ${script.confidence})`);
+  const id = videoId(new Date(createdAt), idLabel(input, script));
+  log.ok(`Naskah ${id}: "${script.title}" (${script.scenes.length} scene, confidence ${script.confidence})`);
   return {
     id,
     idea: input.idea,
     brand: input.brand ? slugify(input.brand.name) : null,
     refId: input.refId,
+    inspiration,
     research,
     createdAt,
     updatedAt: createdAt,
     llm: { provider: written.provider, durationMs: written.durationMs, attempts: written.attempts },
     script,
     chosenTake: null,
+    revisions: [],
   };
 }
 
@@ -293,6 +308,7 @@ async function videoStage(draft: ScriptDraft, brand: BrandProfile | null, option
     title: script.title,
     topic: script.topic,
     idea: draft.idea,
+    inspirationUrl: draft.inspiration?.url ?? null,
     kind: brand ? "brand" : "organic",
     brand: brandSlug,
     source: options.source,
@@ -327,6 +343,32 @@ export async function writeDraft(input: DraftInput, config: AppConfig = loadConf
   const draft = await scriptStage(input, config);
   saveDraft(draft);
   return draft;
+}
+
+/**
+ * Tahap 1, revisi: Claude menulis ulang naskah mengikuti arahan user (alur, pembuka, gaya, fakta, visual …).
+ * Naskah lama masuk riwayat revisi supaya bisa dikembalikan; take narasi lama otomatis jadi basi.
+ */
+export async function reviseDraft(id: string, direction: string, research: boolean | null, config: AppConfig = loadConfig()): Promise<ScriptDraft> {
+  const draft = loadDraft(id);
+  log.step(`Merevisi naskah "${draft.script.title}"...`);
+  const written = await writeScript({
+    config,
+    idea: draft.idea,
+    brand: draft.brand ? loadBrand(draft.brand) : null,
+    reference: null,
+    inspiration: draft.inspiration,
+    avoidTitles: [],
+    research: research ?? draft.research,
+    revision: { script: draft.script, direction },
+  });
+  const revised: ScriptDraft = {
+    ...withRevisedScript(draft, written.value, direction, new Date().toISOString()),
+    llm: { provider: written.provider, durationMs: written.durationMs, attempts: written.attempts },
+  };
+  saveDraft(revised);
+  log.ok(`Naskah direvisi: "${revised.script.title}" (${revised.script.scenes.length} scene, confidence ${revised.script.confidence})`);
+  return revised;
 }
 
 /**
@@ -391,18 +433,49 @@ export function loadProps(dir: string): ReelProps {
   return props as ReelProps;
 }
 
+/** Total waktu menunggu file tujuan yang sedang dibuka aplikasi lain (Windows mengunci file yang sedang diputar). */
+const LOCKED_FILE_WAIT_MS = 60_000;
+
+/**
+ * Ganti `to` dengan `from`. Di Windows file yang sedang diputar pemutar video (atau dipindai antivirus) tidak bisa
+ * ditimpa, jadi dicoba lagi beberapa kali sebelum menyerah dengan pesan yang menjelaskan penyebabnya.
+ */
+async function replaceLockedFile(from: string, to: string): Promise<void> {
+  const deadline = Date.now() + LOCKED_FILE_WAIT_MS;
+  for (;;) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") throw error;
+      if (Date.now() > deadline) {
+        throw new Error(`${path.basename(to)} sedang dibuka aplikasi lain (mis. pemutar video), jadi tidak bisa diganti. Tutup dulu, lalu render ulang.`);
+      }
+      log.warn(`${path.basename(to)} sedang dibuka aplikasi lain; mencoba lagi sebentar lagi...`);
+      await sleep(5_000);
+    }
+  }
+}
+
 /**
  * Render video yang sudah ada dari output/<id>/ (props.json + aset). Video & cover baru ditulis ke file sementara dan
  * baru menggantikan yang lama kalau render berhasil. Engine default: agent kalau visual/Visual.tsx ada, selain itu
- * template; engine agent tanpa Visual.tsx (dulu jatuh ke template) → animasinya dibuat dulu. Riwayat tidak diubah;
- * pemanggil menyimpan record hasilnya.
+ * template; engine agent tanpa Visual.tsx (dulu jatuh ke template) → animasinya dibuat dulu. `direction` (tuning,
+ * hanya engine agent): agent merevisi Visual.tsx sesuai arahan sebelum dirender. Riwayat tidak diubah; pemanggil
+ * menyimpan record hasilnya.
  */
-async function renderStored(record: VideoRecord, engine: VideoRecord["engine"] | null, config: AppConfig): Promise<VideoRecord> {
+async function renderStored(
+  record: VideoRecord,
+  engine: VideoRecord["engine"] | null,
+  config: AppConfig,
+  direction: string | null = null,
+): Promise<VideoRecord> {
   const dir = videoDir(record.id);
   const props = loadProps(dir);
   const hasVisual = fs.existsSync(path.join(dir, "visual", "Visual.tsx"));
   const useAgent = (engine ?? (hasVisual ? "agent" : "template")) === "agent";
-  if (useAgent && !hasVisual) await createAgentVisual({ id: record.id, dir, props, config });
+  if (useAgent && (!hasVisual || direction)) await createAgentVisual({ id: record.id, dir, props, config, direction });
   const next = { videoFile: path.join(dir, "video.next.mp4"), coverFile: path.join(dir, "cover.next.jpg") };
   let rendered: { durationSec: number; sizeBytes: number };
   try {
@@ -410,8 +483,8 @@ async function renderStored(record: VideoRecord, engine: VideoRecord["engine"] |
       { entryPoint: useAgent ? agentEntry(dir) : paths.remotionEntry, props, publicDir: path.join(dir, "public"), webgl: useAgent },
       { ...next, coverFrame: Math.round((record.thumbOffsetMs / 1000) * REEL_FPS), crf: config.video.crf },
     );
-    fs.renameSync(next.videoFile, path.join(dir, "video.mp4"));
-    fs.renameSync(next.coverFile, path.join(dir, "cover.jpg"));
+    await replaceLockedFile(next.videoFile, path.join(dir, "video.mp4"));
+    await replaceLockedFile(next.coverFile, path.join(dir, "cover.jpg"));
   } finally {
     fs.rmSync(next.videoFile, { force: true });
     fs.rmSync(next.coverFile, { force: true });
@@ -433,13 +506,24 @@ async function renderStored(record: VideoRecord, engine: VideoRecord["engine"] |
   };
 }
 
-/** Render ulang video yang sudah ada, mis. setelah Visual.tsx atau props.json diedit. caption.txt tidak diubah. */
+/**
+ * Render ulang video yang sudah ada, mis. setelah Visual.tsx atau props.json diedit. caption.txt tidak diubah.
+ * `direction`: arahan visual (tuning) yang diterapkan agent ke animasinya dulu; engine kosong = agent.
+ */
 export async function rerenderVideo(
   id: string,
   engine: VideoRecord["engine"] | null,
   config: AppConfig = loadConfig(),
+  direction: string | null = null,
 ): Promise<VideoRecord> {
-  const updated = await renderStored(findRecord(id), engine, config);
+  const text = direction?.trim() || null;
+  if (text && (engine ?? "agent") !== "agent") {
+    throw new Error("Arahan visual hanya bisa dipakai dengan engine agent (animasi 3D custom), bukan template.");
+  }
+  if (text && [...text].length > DIRECTION_MAX_CHARS) {
+    throw new Error(`Arahan visual terlalu panjang: ${[...text].length} karakter (maksimal ${DIRECTION_MAX_CHARS}).`);
+  }
+  const updated = await renderStored(findRecord(id), text ? "agent" : engine, config, text);
   upsertRecord(updated);
   return updated;
 }

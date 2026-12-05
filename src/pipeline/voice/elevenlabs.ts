@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../../core/config";
+import { ffmpeg } from "../../core/ffmpeg";
 import type { TimedSpan } from "./narration";
 import type { Synthesis } from "./provider";
 
@@ -83,6 +84,9 @@ export async function synthesizeElevenLabs(
   }
   const { model, stability, similarity, style, speed } = config.voice.elevenlabs;
   const url = `${apiBase()}/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`;
+  // Eleven v4 hanya punya stability dan similarity: style diabaikan, speed diterapkan sesudahnya (time-stretch).
+  const v4 = model.startsWith("eleven_v4");
+  const settings = v4 ? { stability, similarity_boost: similarity } : { stability, similarity_boost: similarity, style, speed, use_speaker_boost: true };
   const response = await fetch(url, {
     method: "POST",
     headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
@@ -91,15 +95,25 @@ export async function synthesizeElevenLabs(
       model_id: model,
       // multilingual_v2 mendeteksi bahasa sendiri dan tidak menerima language_code.
       ...(model === "eleven_multilingual_v2" ? {} : { language_code: config.account.language }),
-      voice_settings: { stability, similarity_boost: similarity, style, speed, use_speaker_boost: true },
+      voice_settings: settings,
     }),
   });
   const body = (await response.json().catch(() => ({}))) as TimestampResponse & ErrorBody;
   if (!response.ok) throw new Error(describeError(response.status, body));
   if (!body.audio_base64) throw new Error("ElevenLabs tidak mengembalikan audio.");
-  const file = "audio.mp3";
-  fs.writeFileSync(path.join(dir, file), Buffer.from(body.audio_base64, "base64"));
-  return { file, spans: body.alignment ? spansFromAlignment(text, body.alignment) : null };
+  const raw = "audio.mp3";
+  fs.writeFileSync(path.join(dir, raw), Buffer.from(body.audio_base64, "base64"));
+  // Audio tag [ … ] tidak diucapkan, jadi timing karakternya tidak cocok dengan kata naskah: diselaraskan Whisper.
+  const tagged = /\[[^[\]]*\]/.test(text);
+  const spans = body.alignment && !tagged ? spansFromAlignment(text, body.alignment) : null;
+  if (!v4 || speed === 1) return { file: raw, spans };
+  // atempo mengubah tempo tanpa mengubah nada.
+  const file = "tempo.wav";
+  await ffmpeg(["-y", "-i", path.join(dir, raw), "-filter:a", `atempo=${speed}`, "-c:a", "pcm_s16le", path.join(dir, file)]);
+  return {
+    file,
+    spans: spans?.map((span) => ({ ...span, startMs: Math.round(span.startMs / speed), endMs: Math.round(span.endMs / speed) })) ?? null,
+  };
 }
 
 export type ElevenLabsVoice = {

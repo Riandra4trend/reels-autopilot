@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/core/config";
-import { ANALYSIS_RATE, decodeMono16k, speechBoundsFromSamples } from "../src/pipeline/voice/audio";
+import { ANALYSIS_RATE, decodeMono16k, pauseKeepRanges, speechBoundsFromSamples } from "../src/pipeline/voice/audio";
 import type { VoiceChoice } from "../src/pipeline/voice/choice";
 import { type RecordedNarration, recordNarration } from "../src/pipeline/voice/index";
 import { loadSloganStore, lockedSlogan, lockSlogan, recordSloganCandidates, sloganVariants, unlockSlogan } from "../src/pipeline/voice/slogan";
@@ -23,13 +23,13 @@ const config = {
   voice: {
     provider: "auto",
     edge: { name: "id-ID-ArdiNeural", rate: "+10%", pitch: "+0Hz" },
-    gemini: { voice: "voice_tes", model: "gemini-tts", style: "upbeat, playful, punchy", emphasis: true },
+    gemini: { voice: "voice_tes", model: "gemini-tts", style: "upbeat, playful, punchy", emphasis: true, contextual: false },
     elevenlabs: { voiceId: null, model: "eleven_multilingual_v2", stability: 0.4, similarity: 0.75, style: 0.3, speed: 1 },
   },
 } as unknown as AppConfig;
 
 const EDGE: VoiceChoice = { provider: "edge", name: "id-ID-ArdiNeural", rate: "+10%", pitch: "+0Hz" };
-const GEMINI: VoiceChoice = { provider: "gemini", voice: "voice_tes", model: "gemini-tts", style: "upbeat, playful, punchy", emphasis: true };
+const GEMINI: VoiceChoice = { provider: "gemini", voice: "voice_tes", model: "gemini-tts", style: "upbeat, playful, punchy", emphasis: true, contextual: false };
 
 const TEXT: NarrationText = {
   scenes: ["Kalau kamu taruh papan di atas parit.", "Jembatan pertama itu sederhana.", "Selamat, kamu udah paham."],
@@ -75,6 +75,15 @@ describe("speech bounds", () => {
 
   it("reports pure silence as no speech", () => {
     expect(speechBoundsFromSamples(signal([[500, 0]]), ANALYSIS_RATE)).toBeNull();
+  });
+
+  it("shortens only pauses longer than the limit and leaves leading and trailing silence alone", () => {
+    const samples = signal([[200, 0], [300, 0.5], [1200, 0], [300, 0.5], [200, 0], [300, 0.5], [600, 0]]);
+    expect(pauseKeepRanges(samples, ANALYSIS_RATE, 300)).toEqual([
+      { startMs: 0, endMs: 650 },
+      { startMs: 1550, endMs: 3100 },
+    ]);
+    expect(pauseKeepRanges(signal([[400, 0.5], [200, 0], [400, 0.5]]), ANALYSIS_RATE, 300)).toEqual([{ startMs: 0, endMs: 1000 }]);
   });
 });
 

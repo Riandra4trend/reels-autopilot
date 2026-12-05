@@ -1,6 +1,7 @@
 /**
- * Halaman `#/buat` — langkah 1 dari 2: ide (atau brand + angle dari Claude), referensi, tema, riset → Claude menulis
- * naskah yang disimpan sebagai naskah editable. Engine, suara, dan posting dipilih di editor naskah (`#/naskah/<id>`).
+ * Halaman `#/buat` — tahap 1 dari 3: ide dan/atau video referensi (link Reel Instagram, bahasa apa pun), brand + angle
+ * dari Claude, referensi gaya, tema, riset → Claude menulis naskah yang disimpan sebagai naskah editable. Suara dan
+ * video dibuat di tahap berikutnya (`#/naskah/<id>`).
  */
 import { api, seg } from "../api.js";
 import {
@@ -23,6 +24,7 @@ const LOGO_MAX_BYTES = 5 * 1024 * 1024;
 // Draft form bertahan selama tab terbuka (pindah halaman lalu kembali tidak menghapus ketikan).
 const draft = {
   idea: "",
+  inspirationUrl: "",
   kind: "organic",
   brand: "",
   refId: "",
@@ -34,7 +36,10 @@ const draft = {
 };
 
 const TITLE = "Buat video";
-const SUBTITLE = "Langkah 1 dari 2: tulis idenya, Claude menyusun naskahnya. Naskah bisa kamu edit dulu sebelum dijadikan video.";
+const SUBTITLE =
+  "Tahap 1 dari 3: tulis idenya atau tempel link Reel referensi, Claude menyusun naskahnya. Naskah bisa kamu edit dulu sebelum direkam dan dijadikan video.";
+/** Link Reel/postingan Instagram (validasi lengkap di server). */
+const INSTAGRAM_URL = /^https?:\/\/(www\.|m\.)?(instagram\.com|instagr\.am)\/([\w.]+\/)?(reels?|p|tv)\/[\w-]{8,}/i;
 
 export async function render(root, ctx) {
   ctx.setTitle(TITLE);
@@ -66,6 +71,26 @@ export async function render(root, ctx) {
   });
   const ideaHint = h("span");
   const ideaField = field("Ide", ideaArea, ideaHint);
+
+  // ---------- video referensi ----------
+  const inspirationInput = h("input", {
+    class: "input",
+    type: "url",
+    name: "inspirationUrl",
+    inputmode: "url",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: "https://www.instagram.com/reel/…",
+    value: draft.inspirationUrl,
+  });
+  inspirationInput.addEventListener("input", () => {
+    draft.inspirationUrl = inspirationInput.value;
+  });
+  const inspirationField = field(
+    "Video referensi (opsional)",
+    inspirationInput,
+    "Link Reel Instagram, boleh berbahasa Inggris atau Indonesia. Videonya ditonton dan diterjemahkan, lalu Claude menulis versi kita sendiri (bukan menjiplak) dalam format bikin dari nol. Kalau diisi, ide boleh kosong.",
+  );
 
   // ---------- jenis + brand ----------
   const kindGroup = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Jenis video" });
@@ -102,7 +127,7 @@ export async function render(root, ctx) {
     ideaHint.textContent =
       draft.kind === "brand"
         ? "Boleh dikosongkan: Claude yang memilih angle untuk brand ini. Atau minta 5 angle dulu di bawah."
-        : "Satu kalimat cukup. Claude yang meriset, menulis naskah, dan menyusun visual.";
+        : "Satu kalimat cukup. Claude yang meriset, menulis naskah, dan menyusun visual. Kalau pakai video referensi, tulis arahan tambahan di sini (opsional).";
   };
 
   const renderBrandSelect = () => {
@@ -294,6 +319,7 @@ export async function render(root, ctx) {
     "form",
     { class: "form card", novalidate: true },
     ideaField,
+    inspirationField,
     h("div", { class: "field" }, h("span", { class: "label", text: "Jenis" }), kindGroup),
     brandBox,
     h("div", { class: "grid-2" }, field("Referensi gaya", refSelect, "Opsional: tiru gaya video yang sudah ada."), field("Tema", themeSelect)),
@@ -303,7 +329,7 @@ export async function render(root, ctx) {
     h(
       "p",
       { class: "hint" },
-      "Claude butuh beberapa menit untuk menulis naskahnya. Setelah jadi, naskah terbuka di editor (langkah 2 dari 2): di sana kamu bisa merapikannya, lalu memilih engine, voiceover, dan posting sebelum ",
+      "Claude butuh beberapa menit untuk menulis naskahnya (ditambah ±1 menit kalau ada video referensi). Setelah jadi, naskah terbuka di editor: rapikan dulu, lanjut ke tahap Suara untuk merekam narasi, lalu tahap Video sebelum ",
       h("strong", { text: "Buat video" }),
       ".",
     ),
@@ -313,14 +339,23 @@ export async function render(root, ctx) {
     event.preventDefault();
     formError.replaceChildren();
     const idea = ideaArea.value.trim();
+    const inspirationUrl = inspirationInput.value.trim();
     const isBrand = draft.kind === "brand";
     if (isBrand && !draft.brand) {
       mount(formError, callout("err", "Pilih brand dulu", h("p", { text: "Video brand butuh brand yang dipilih atau dibuat baru." })));
       brandSelect.focus();
       return;
     }
-    if (!isBrand && !idea) {
-      mount(formError, callout("err", "Idenya masih kosong", h("p", { text: "Tulis ide videonya dulu." })));
+    if (inspirationUrl && !INSTAGRAM_URL.test(inspirationUrl)) {
+      mount(
+        formError,
+        callout("err", "Link video referensi belum benar", h("p", { text: "Tempel link Reel atau postingan Instagram, mis. https://www.instagram.com/reel/ABC123xyz/" })),
+      );
+      inspirationInput.focus();
+      return;
+    }
+    if (!isBrand && !idea && !inspirationUrl) {
+      mount(formError, callout("err", "Idenya masih kosong", h("p", { text: "Tulis ide videonya atau tempel link Reel referensi dulu." })));
       ideaArea.focus();
       return;
     }
@@ -328,12 +363,13 @@ export async function render(root, ctx) {
     try {
       const job = await api.post("/api/drafts", {
         idea,
+        inspirationUrl: inspirationUrl || null,
         brand: isBrand ? draft.brand : null,
         refId: draft.refId || null,
         theme: draft.theme || null,
         research: draft.research,
       });
-      Object.assign(draft, { idea: "", anglesJobId: null, angles: null, hint: "" });
+      Object.assign(draft, { idea: "", inspirationUrl: "", anglesJobId: null, angles: null, hint: "" });
       toast("Claude mulai menulis naskah.", "ok");
       ctx.navigate(`#/proses/${encodeURIComponent(job.id)}`);
     } catch (error) {
